@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 )
 
 type Config struct {
@@ -20,10 +22,14 @@ type Config struct {
 	Log_level   string `json:"log_level"`
 }
 
-type Post struct {
+type RequestToKernel struct {
 	Name    string `json:"name"`
 	Ip_io   string `json:"ip_io"`
 	Port_io int    `json:"port_io"`
+}
+
+type RequestFromKernel struct {
+	Time int `json:"time"`
 }
 
 const (
@@ -74,10 +80,10 @@ func main() {
 		return
 	}
 
-	// Establecemos log level
+	// Establecemos el nivel de log
 	slog.SetLogLoggerLevel(getLogLevel(config))
 
-	// Recibimos el nombre del dispositivo IO
+	// Recibimos el nombre
 	if len(os.Args[1:]) == 0 {
 		slog.Error("Hay que especificar el nombre", "error", errors.New("El nombre no fue especificado"))
 		return
@@ -86,7 +92,7 @@ func main() {
 
 	// Hacemos handshake con Kernel
 	kernelURL := fmt.Sprintf("http://%s:%d", config.Ip_kernel, config.Port_kernel)
-	p := new(Post)
+	p := new(RequestToKernel)
 	p.Name = name
 	p.Ip_io = config.Ip_io
 	p.Port_io = config.Port_io
@@ -105,7 +111,7 @@ func main() {
 	defer resp.Body.Close()
 	slog.Info("Handshake con Kernel fue realizado exitosamente")
 
-	// Establecemos funcion para manejar peticiones
+	// Establecemos una funcion para manejar peticiones
 	http.HandleFunc("/handlePeticion", handleRequest)
 
 	// Iniciamos el servidor
@@ -118,5 +124,36 @@ func main() {
 }
 
 func handleRequest(w http.ResponseWriter, r *http.Request) {
-	// TODO
+	// Verificamos que el metodo de request is POST
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		slog.Error("Error al recibir una peticion de Kernel", "error", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Recibimos request body
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "Error reading request body", http.StatusBadRequest)
+		slog.Error("Error al recibir request body de Kernel ", "error", http.StatusBadRequest)
+		return
+	}
+	defer r.Body.Close()
+
+	// Convertimos JSON data en go struct
+	var data RequestFromKernel
+	err = json.Unmarshal(body, &data)
+	if err != nil {
+		http.Error(w, "Error unmarshaling JSON", http.StatusBadRequest)
+		slog.Error("Error unmarshaling JSON", "error", http.StatusBadRequest)
+		return
+	}
+
+	// Iniciamos un usleep
+	time.Sleep(time.Duration(data.Time * 1000000000))
+
+	// Enviamos la respuesta
+	responseMessage := fmt.Sprintf("Request was realized successfully")
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte(responseMessage))
 }
