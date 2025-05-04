@@ -1,0 +1,4 @@
+NO_OP 2
+IO disco 4
+NO_OP 1
+EXIT
