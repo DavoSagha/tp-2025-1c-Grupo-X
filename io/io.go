@@ -30,6 +30,7 @@ type RequestToKernel struct {
 
 type RequestFromKernel struct {
 	Time int `json:"time"`
+	PID  int `json:"pid"`
 }
 
 const (
@@ -76,7 +77,7 @@ func main() {
 	// Recibimos config
 	config, err := LoadConfig("config.json")
 	if err != nil {
-		slog.Error("Error loading config", "error", err)
+		slog.Error("## Error al cargar config", "error", err)
 		return
 	}
 
@@ -85,49 +86,48 @@ func main() {
 
 	// Recibimos el nombre
 	if len(os.Args[1:]) == 0 {
-		slog.Error("Hay que especificar el nombre", "error", errors.New("El nombre no fue especificado"))
+		slog.Error("## Hay que especificar el nombre", "error", errors.New("El nombre no fue especificado"))
 		return
 	}
 	name := os.Args[1]
 
 	// Hacemos handshake con Kernel
-	kernelURL := fmt.Sprintf("http://%s:%d", config.Ip_kernel, config.Port_kernel)
 	p := new(RequestToKernel)
 	p.Name = name
 	p.Ip_io = config.Ip_io
 	p.Port_io = config.Port_io
 	b, err := json.Marshal(p)
 	if err != nil {
-		slog.Error("Error al serializar a JSON desde el tipo de estructura Go nativo", "error", err)
+		slog.Error("## Error al serializar a JSON desde el tipo de estructura Go nativo", "error", err)
 		return
 	}
 	body := bytes.NewBuffer(b)
-	slog.Info("Realizando handshake con Kernel...")
-	resp, err := http.Post(kernelURL, "application/json; charset=utf-8", body)
+	slog.Info("## Realizamos handshake con Kernel")
+	resp, err := http.Post(fmt.Sprintf("http://%s:%d", config.Ip_kernel, config.Port_kernel), "application/json; charset=utf-8", body)
 	if err != nil {
-		slog.Error("Error al hacer POST request a Kernel", "error", err)
+		slog.Error("## Error al hacer handshake con Kernel", "error", err)
 		return
 	}
 	defer resp.Body.Close()
-	slog.Info("Handshake con Kernel fue realizado exitosamente")
+	slog.Info("## Handshake con Kernel fue realizado exitosamente")
 
 	// Establecemos una funcion para manejar peticiones
-	http.HandleFunc("/handlePeticion", handleRequest)
+	http.HandleFunc("/iniciarIO", iniciarIO)
 
 	// Iniciamos el servidor
-	slog.Info("Iniciando servidor de IO con el nombre "+name+"...", "puerto", config.Port_io)
+	slog.Info(fmt.Sprintf("## Iniciamos servidor de IO con el nombre %s", name), "puerto", config.Port_io)
 	err = http.ListenAndServe(":"+strconv.Itoa(config.Port_io), nil)
 	if err != nil {
-		slog.Error("Error al iniciar el servidor de IO", "error", err)
+		slog.Error("## Error al iniciar el servidor de IO", "error", err)
 		return
 	}
 }
 
-func handleRequest(w http.ResponseWriter, r *http.Request) {
+func iniciarIO(w http.ResponseWriter, r *http.Request) {
 	// Verificamos que el metodo de request is POST
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		slog.Error("Error al recibir una peticion de Kernel", "error", http.StatusMethodNotAllowed)
+		slog.Error("## Error al recibir una peticion de Kernel", "error", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -135,7 +135,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "Error reading request body", http.StatusBadRequest)
-		slog.Error("Error al recibir request body de Kernel ", "error", http.StatusBadRequest)
+		slog.Error("## Error al recibir request body de Kernel ", "error", http.StatusBadRequest)
 		return
 	}
 	defer r.Body.Close()
@@ -145,15 +145,15 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	err = json.Unmarshal(body, &data)
 	if err != nil {
 		http.Error(w, "Error unmarshaling JSON", http.StatusBadRequest)
-		slog.Error("Error unmarshaling JSON", "error", http.StatusBadRequest)
+		slog.Error("## Error unmarshaling JSON", "error", http.StatusBadRequest)
 		return
 	}
 
-	// Iniciamos un usleep
+	// Manejamos la petición
+	slog.Info(fmt.Sprintf("## PID: %d - Inicio de IO - Tiempo: %d sec", data.PID, data.Time))
 	time.Sleep(time.Duration(data.Time * 1000000000))
+	slog.Info(fmt.Sprintf("## PID: %d - Fin de IO", data.PID))
 
-	// Enviamos la respuesta
-	responseMessage := fmt.Sprintf("Request was realized successfully")
+	// Informamos al Kernel que finalizó la solicitud de I/O
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(responseMessage))
 }
