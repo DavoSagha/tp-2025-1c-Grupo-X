@@ -4,9 +4,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -70,15 +70,23 @@ func getLogLevel(config Config) slog.Level {
 }
 
 func main() {
+	// Abrimos archivo de logs
+	logFile, err := os.Create("io.log")
+	if err != nil {
+		log.Fatal("Error al abrir archivo de logs")
+		os.Exit(1)
+	}
+	defer logFile.Close()
+
 	// Creamos logger
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	logger := slog.New(slog.NewTextHandler(logFile, nil))
 	slog.SetDefault(logger)
 
 	// Recibimos config
 	config, err := LoadConfig("config.json")
 	if err != nil {
 		slog.Error("## Error al cargar config", "error", err)
-		return
+		os.Exit(1)
 	}
 
 	// Establecemos el nivel de log
@@ -86,8 +94,8 @@ func main() {
 
 	// Recibimos el nombre
 	if len(os.Args[1:]) == 0 {
-		slog.Error("## Hay que especificar el nombre", "error", errors.New("El nombre no fue especificado"))
-		return
+		log.Printf("## Hay que especificar el nombre")
+		os.Exit(1)
 	}
 	name := os.Args[1]
 
@@ -98,28 +106,28 @@ func main() {
 	p.Port_io = config.Port_io
 	b, err := json.Marshal(p)
 	if err != nil {
-		slog.Error("## Error al serializar a JSON desde el tipo de estructura Go nativo", "error", err)
-		return
+		log.Printf("## Error al serializar a JSON desde el tipo de estructura Go nativo")
+		os.Exit(1)
 	}
 	body := bytes.NewBuffer(b)
-	slog.Info("## Realizamos handshake con Kernel")
+	log.Printf("## Realizamos handshake con Kernel")
 	resp, err := http.Post(fmt.Sprintf("http://%s:%d", config.Ip_kernel, config.Port_kernel), "application/json; charset=utf-8", body)
 	if err != nil {
-		slog.Error("## Error al hacer handshake con Kernel", "error", err)
-		return
+		log.Printf("## Error al hacer handshake con Kernel")
+		os.Exit(1)
 	}
 	defer resp.Body.Close()
-	slog.Info("## Handshake con Kernel fue realizado exitosamente")
+	log.Printf("## Handshake con Kernel fue realizado exitosamente")
 
 	// Establecemos una funcion para manejar peticiones
-	http.HandleFunc("/iniciarIO", iniciarIO)
+	http.HandleFunc("/handlePeticion", iniciarIO)
 
 	// Iniciamos el servidor
-	slog.Info(fmt.Sprintf("## Iniciamos servidor de IO con el nombre %s", name), "puerto", config.Port_io)
+	log.Printf("## Iniciamos servidor de IO con el nombre: %s, puerto: %d", name, config.Port_io)
 	err = http.ListenAndServe(":"+strconv.Itoa(config.Port_io), nil)
 	if err != nil {
-		slog.Error("## Error al iniciar el servidor de IO", "error", err)
-		return
+		log.Printf("## Error al iniciar el servidor de IO")
+		os.Exit(1)
 	}
 }
 
@@ -127,7 +135,7 @@ func iniciarIO(w http.ResponseWriter, r *http.Request) {
 	// Verificamos que el metodo de request is POST
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		slog.Error("## Error al recibir una peticion de Kernel", "error", http.StatusMethodNotAllowed)
+		log.Printf("## Error al recibir una peticion de Kernel")
 		return
 	}
 
@@ -135,7 +143,7 @@ func iniciarIO(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, "Error reading request body", http.StatusBadRequest)
-		slog.Error("## Error al recibir request body de Kernel ", "error", http.StatusBadRequest)
+		log.Printf("## Error al recibir request body de Kernel")
 		return
 	}
 	defer r.Body.Close()
@@ -145,14 +153,14 @@ func iniciarIO(w http.ResponseWriter, r *http.Request) {
 	err = json.Unmarshal(body, &data)
 	if err != nil {
 		http.Error(w, "Error unmarshaling JSON", http.StatusBadRequest)
-		slog.Error("## Error unmarshaling JSON", "error", http.StatusBadRequest)
+		log.Printf("## Error unmarshaling JSON")
 		return
 	}
 
 	// Manejamos la petición
-	slog.Info(fmt.Sprintf("## PID: %d - Inicio de IO - Tiempo: %d sec", data.PID, data.Time))
+	log.Printf("## PID: %d - Inicio de IO - Tiempo: %d sec", data.PID, data.Time)
 	time.Sleep(time.Duration(data.Time * 1000000000))
-	slog.Info(fmt.Sprintf("## PID: %d - Fin de IO", data.PID))
+	log.Printf("## PID: %d - Fin de IO", data.PID)
 
 	// Informamos al Kernel que finalizó la solicitud de I/O
 	w.WriteHeader(http.StatusOK)
