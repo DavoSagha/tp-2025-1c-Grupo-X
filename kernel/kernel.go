@@ -2,14 +2,12 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 )
 
 type Config struct {
@@ -26,13 +24,24 @@ type Config struct {
 }
 
 type PCB struct {
-	PID            int
-	State          string   // NEW, READY, EXEC, etc.
-	BurstEstimate  float64  // Estimación de Ráfaga para SJF
+	PID int
+	CurrentState string   // NEW, READY, EXEC, etc.
+	StateMetrics map[string]int //Listado de estados y cuántas veces pasó el proceso por ellos
+	TimeMetrics map[string]float64 //Listado de estados y cuánto tiempo en ms permaneció el proceso en ellos
+	BurstEstimate float64  // Estimación de Ráfaga para SJF
 	ProgramCounter int      // Index actual de Instrucción
-	CodePath       string   // Ruta al archivo de Pseudocódigo que extraemos del request
-	Instructions   []string // Instrucciones recibidas en el archivo de pseudocódigo
-	MemorySize     int      // Cantidad de páginas requeridas en memoria que extraemos del request
+	Filename string   // Ruta al archivo de Pseudocódigo que extraemos del request
+	MemorySize int      // Cantidad de páginas requeridas en memoria que extraemos del request
+	PagesTableNumber int //Número de la tabla de páginas que devuelve Memoria al inicializar el proceso
+}
+
+type PCBQueue struct {
+	items []*PCB
+}
+
+//Crea una nueva cola de procesos
+func NewPCBQueue() *PCBQueue {
+	return &PCBQueue{items: []*PCB{}}
 }
 
 func getLogLevel(config Config) slog.Level {
@@ -74,6 +83,11 @@ func LoadConfig(path string) (Config, error) {
 // VARIABLES GLOBALES
 var processes []*PCB
 var nextPID = 1
+var colaNew = NewPCBQueue()
+var colaReady = NewPCBQueue()
+var colaExec = NewPCBQueue() // Aunque solo tenga uno, por diseño uniforme
+var colaBlocked = NewPCBQueue()
+var colaExit = NewPCBQueue()
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -89,12 +103,29 @@ func main() {
 	// Establecemos log level
 	slog.SetLogLoggerLevel(getLogLevel(config))
 
+
+	// Syscall INIT_PROC
 	http.HandleFunc("/createProcess", handleCreateProcess)
+
+	// Interno para debugging/testing
 	http.HandleFunc("/schedule", handleSchedule)
 
 	slog.Info("Servidor de Kernel iniciado", "puerto", 8001)
+
+	//Leemos argumentos iniciales
+	initialFilename := os.Args[1]
+    initialSize, err := strconv.Atoi(os.Args[2])
+	if err != nil {
+        fmt.Println("Tamaño inválido:", os.Args[2])
+        return
+    }
+
+	//Creación de Proceso Inicial
+	initialPCB := createProcess(initialFilename, initialSize)
+	slog.Info("Creando proceso inicial", "PCB Inicial", initialPCB) 
+	
 	// Iniciamos el servidor
-	slog.Info("Iniciando servidor puerto", strconv.Itoa(config.Port_kernel))
+	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(config.Port_kernel))
 	err = http.ListenAndServe(":"+strconv.Itoa(config.Port_kernel), nil)
 	if err != nil {
 		slog.Error("Error al iniciar el servidor de Kernel", "error", err)
@@ -102,20 +133,13 @@ func main() {
 }
 
 func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
-	//LOGS INICIALES
-
-	slog.Info("Kernel: creando proceso", "metodo", r.Method, "path", r.URL.Path)
-	w.Write([]byte("Kernel: creando proceso...\n"))
-
-	//EXTRACCIÓN DE PARÁMETROS
-
-	//Obtiene el path del archivo de pseudocodigo con las instrucciones
-	path := r.URL.Query().Get("path")
+	//Obtiene el nombre del archivo de pseudocodigo con las instrucciones
+	filename := r.URL.Query().Get("filename")
 	//Obtiene el tamaño en páginas de memoria del proceso a ejecutar
 	sizeStr := r.URL.Query().Get("size")
-	//Valida si el path y el size están vacíos o no existen
-	if path == "" || sizeStr == "" {
-		http.Error(w, "Falta path o size", http.StatusBadRequest)
+	//Valida si el nombre y el size están vacíos o no existen
+	if filename == "" || sizeStr == "" {
+		http.Error(w, "Falta nombre de archivo o tamaño", http.StatusBadRequest)
 		return
 	}
 	//Convierte el size a int y valida si es mayor a 0
@@ -125,38 +149,77 @@ func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	instructions, err := readInstructions(path)
+	slog.Info("Kernel: creando proceso", "metodo", r.Method, "filename", filename)
+
+	/*Esto lo hace memoria. Nosotros solo se lo deberiamos pasar para que lea el contenido
+	instructions, err := readInstructions(filename)
 	if err != nil {
 		slog.Error("Error leyendo pseudocódigo", "err", err)
 		http.Error(w, "No se pudo leer el pseudocódigo", 500)
 		return
-	}
+	}*/
+	createdPCB := createProcess(filename, size)
 
-	pcb := &PCB{
-		PID:            nextPID,
-		State:          "NEW",
-		BurstEstimate:  0,
-		ProgramCounter: 0,
-		CodePath:       path,
-		Instructions:   instructions,
-		MemorySize:     size,
-	}
-
-	processes = append(processes, pcb)
-	slog.Info("Proceso creado", "PID", pcb.PID, "path", path, "size", size)
-	nextPID++
-
-	w.Write([]byte(fmt.Sprintf("Proceso %d creado con tamaño %d en NEW\n", pcb.PID, size)))
-	w.Write([]byte(fmt.Sprintf("%+v\n", pcb)))
-
+	w.Write([]byte(fmt.Sprintf("Proceso %d creado con tamaño %d en NEW\n", createdPCB.PID, size)))
 }
 
 func handleSchedule(w http.ResponseWriter, r *http.Request) {
-	slog.Info("Kernel: planificando procesos", "metodo", r.Method, "path", r.URL.Path)
+	slog.Info("Kernel: planificando procesos", "metodo", r.Method)
 	w.Write([]byte("Kernel: planificando procesos..."))
 }
 
-func readInstructions(path string) ([]string, error) {
+func createProcess (filename string, size int) (*PCB){
+	//Acá faltaría la llamada a Memoria para inicializarlo (Confirmar si hay espacio, Reservarlo, y obtener la tabla de páginas)
+
+	pcb := &PCB{
+		PID: nextPID,
+		CurrentState: "NEW",
+		StateMetrics: make(map[string]int),
+		TimeMetrics: make(map[string]float64),
+		BurstEstimate: 0,
+		ProgramCounter: 0,
+		Filename: filename,
+		MemorySize: size,
+		PagesTableNumber: -1
+	}
+
+	processes = append(processes, pcb)
+		
+	slog.Info("Proceso creado", "PID", pcb.PID, "filename", filename, "size", size)
+	nextPID++
+
+	return pcb
+}
+
+func (q *PCBQueue) Enqueue(pcb *PCB) {
+	q.items = append(q.items, pcb)
+}
+
+func (q *PCBQueue) Dequeue() *PCB {
+	if len(q.items) == 0 {
+		return nil
+	}
+	first := q.items[0]
+	q.items = q.items[1:]
+	return first
+}
+
+func (q *PCBQueue) Peek() *PCB {
+	if len(q.items) == 0 {
+		return nil
+	}
+	return q.items[0]
+}
+
+func (q *PCBQueue) IsEmpty() bool {
+	return len(q.items) == 0
+}
+
+func (q *PCBQueue) Length() int {
+	return len(q.items)
+}
+
+/*func readInstructions(path string) ([]string, error) {
 	var instructions []string
 
 	file, err := os.Open(path)
@@ -177,4 +240,4 @@ func readInstructions(path string) ([]string, error) {
 	}
 
 	return instructions, scanner.Err()
-}
+}*/
