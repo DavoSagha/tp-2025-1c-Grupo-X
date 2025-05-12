@@ -1,0 +1,3 @@
+quantum_tickets: 10
+grado_de_multiprogramacion: 3
+algoritmo:"FIFO"
