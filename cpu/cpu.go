@@ -42,7 +42,7 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
 
-	// Acá llamarías a tu ciclo de ejecución con el proceso
+	
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Proceso recibido OK"))
 }
