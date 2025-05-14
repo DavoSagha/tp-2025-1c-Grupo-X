@@ -130,6 +130,9 @@ func main() {
 	if err != nil {
 		slog.Error("Error al iniciar el servidor de Kernel", "error", err)
 	}
+
+	fmt.Scanln()
+
 }
 
 func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
