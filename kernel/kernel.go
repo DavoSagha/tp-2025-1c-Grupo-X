@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-
+	"time"
 	"honnef.co/go/tools/config"
 )
 
@@ -30,6 +30,7 @@ type PCB struct {
 	CurrentState string   // NEW, READY, EXEC, etc.
 	StateMetrics map[string]int //Listado de estados y cuántas veces pasó el proceso por ellos
 	TimeMetrics map[string]float64 //Listado de estados y cuánto tiempo en ms permaneció el proceso en ellos
+	LastStateChange time.Time //El momento del último cambio de estado, usado para medir cuanto tiempo estuve en el estado
 	BurstEstimate float64  // Estimación de Ráfaga para SJF
 	ProgramCounter int      // Index actual de Instrucción
 	Filename string   // Ruta al archivo de Pseudocódigo que extraemos del request
@@ -169,8 +170,8 @@ func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
 	colaNew.Enqueue(createdPCB)
 	
 	if consultarMemoria(createdPCB) {
+		createdPCB.CambiarEstado("READY")
 		colaReady.Enqueue(createdPCB)
-		createdPCB.CurrentState = "READY"
 	} 
 
 	w.Write([]byte(fmt.Sprintf("Proceso %d creado con tamaño %d en NEW\n", createdPCB.PID, size)))
@@ -188,14 +189,14 @@ func createProcess (filename string, size int) (*PCB){
 	pcb := &PCB{
 		PID: nextPID,
 		CurrentState: "NEW",
+		LastStateChange: 0,
 		StateMetrics: make(map[string]int),
 		TimeMetrics: make(map[string]float64),
 		BurstEstimate: 0,
 		ProgramCounter: 0,
 		Filename: filename,
 		MemorySize: size,
-		PagesTableNumber: -1
-	}
+		PagesTableNumber: -1}
 
 	processes = append(processes, pcb)
 		
@@ -216,6 +217,10 @@ func (q *PCBQueue) Dequeue() *PCB {
 	first := q.items[0]
 	q.items = q.items[1:]
 	return first
+}
+
+func (q *PCBQueue) EnqueueFront(pcb *PCB) {
+	q.items = append([]*PCB{pcb}, q.items...)
 }
 
 func (q *PCBQueue) Peek() *PCB {
@@ -292,16 +297,31 @@ func intentarInicializarSiguiente() {
 		return
 	}
 
-	siguiente := colaNew.Dequeue()
+	siguiente := colaNewAux.Dequeue()
 	if consultarMemoria(siguiente) {
-		siguiente.CurrentState = "READY"
+		siguiente.CambiarEstado("READY")
 		colaReady.Enqueue(siguiente)
 		slog.Info("Proceso movido a READY", "PID", siguiente.PID)
 	} else {
-		// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW
-		colaNew.Enqueue(siguiente)
+		// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
+		colaNew.EnqueueFront(siguiente)
 		slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
 	}
+}
+
+func (pcb *PCB) CambiarEstado(nuevoEstado string) {
+	now := time.Now()
+
+	// Si no es la primera vez (es decir, tiene un estado anterior)
+	if !pcb.LastStateChange.IsZero() {
+		duracion := now.Sub(pcb.LastStateChange).Seconds() * 1000 // milisegundos
+		pcb.TimeMetrics[pcb.CurrentState] += duracion
+	}
+
+	// Actualiza métricas de estado
+	pcb.StateMetrics[nuevoEstado]++
+	pcb.CurrentState = nuevoEstado
+	pcb.LastStateChange = now
 }
 
 /*func readInstructions(path string) ([]string, error) {
