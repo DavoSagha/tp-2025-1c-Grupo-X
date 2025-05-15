@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+
+	"honnef.co/go/tools/config"
 )
 
 type Config struct {
@@ -81,6 +83,7 @@ func LoadConfig(path string) (Config, error) {
 }
 
 // VARIABLES GLOBALES
+var config Config
 var processes []*PCB
 var nextPID = 1
 var colaNew = NewPCBQueue()
@@ -94,11 +97,12 @@ func main() {
 	slog.SetDefault(logger)
 
 	// Recibimos config
-	config, err := LoadConfig("config.json")
+	conf, err := LoadConfig("config.json")
 	if err != nil {
 		slog.Error("Error loading config", "error", err)
 		return
 	}
+	config = conf
 
 	// Establecemos log level
 	slog.SetLogLoggerLevel(getLogLevel(config))
@@ -162,9 +166,16 @@ func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
 		return
 	}*/
 	createdPCB := createProcess(filename, size)
+	colaNew.Enqueue(createdPCB)
+	
+	if consultarMemoria(createdPCB) {
+		colaReady.Enqueue(createdPCB)
+		createdPCB.CurrentState = "READY"
+	} 
 
 	w.Write([]byte(fmt.Sprintf("Proceso %d creado con tamaño %d en NEW\n", createdPCB.PID, size)))
 }
+
 
 func handleSchedule(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Kernel: planificando procesos", "metodo", r.Method)
@@ -220,6 +231,77 @@ func (q *PCBQueue) IsEmpty() bool {
 
 func (q *PCBQueue) Length() int {
 	return len(q.items)
+}
+
+func consultarMemoria(pcb *PCB) bool{
+
+	b, err := json.Marshal(pcb)
+	if err != nil {
+			fmt.Println("Error al serializar PCB:", err)
+			return false
+	}
+
+	body := bytes.NewBuffer(b)
+	log.Printf("## Realizamos handshake con Memoria")
+	url := fmt.Sprintf("http://%s:%d/inicializar", config.Ip_memory, config.Port_memory)
+	resp, err := http.Post(fmt.Sprintf(url, "application/json", body)
+	if err != nil {
+		log.Printf("## Error al hacer handshake con Memoria")
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		fmt.Println("Proceso inicializado correctamente en Memoria")
+		return true
+	}
+
+	fmt.Printf("Fallo al inicializar. Código: %d\n", resp.StatusCode)
+	return false
+
+}
+
+func finalizarProceso(pcb *PCB) {
+	slog.Info("Finalizando proceso", "PID", pcb.PID)
+	
+	// Mandamos a memoria que libere recursos
+	data := map[string]int{"pid": pcb.PID}
+	jsonData, _ := json.Marshal(data)
+
+	url := fmt.Sprintf("http://%s:%d/finalizar", config.Ip_memory, config.Port_memory)
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		slog.Error("Error al finalizar proceso en Memoria", "error", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		slog.Info("Memoria liberada correctamente", "PID", pcb.PID)
+	} else {
+		slog.Warn("Memoria no respondió correctamente", "code", resp.StatusCode)
+	}
+
+	// Ahora sí: pasar otro proceso de NEW a READY
+	intentarInicializarSiguiente()
+}
+
+func intentarInicializarSiguiente() {
+	if colaNew.IsEmpty() {
+		slog.Info("No hay procesos esperando en NEW")
+		return
+	}
+
+	siguiente := colaNew.Dequeue()
+	if consultarMemoria(siguiente) {
+		siguiente.CurrentState = "READY"
+		colaReady.Enqueue(siguiente)
+		slog.Info("Proceso movido a READY", "PID", siguiente.PID)
+	} else {
+		// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW
+		colaNew.Enqueue(siguiente)
+		slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
+	}
 }
 
 /*func readInstructions(path string) ([]string, error) {
