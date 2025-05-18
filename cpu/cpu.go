@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -161,6 +162,12 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso) {
 		// Avanzamos al siguiente paso en el código del proceso
 		pcb.PC += 1
 	case "WRITE":
+		if len(inst.Args) < 2 {
+			Logger.Error("READ mal formada")
+			return
+		}
+		dirLogica, _ := strconv.ParseUint(inst.Args[0], 10, 32)
+		tamanio, _ := strconv.ParseUint(inst.Args[1], 10, 32)
 
 	case "READ":
 
@@ -180,12 +187,11 @@ func ParseDireccionLogica(dir uint32, tamPagina uint32) DireccionLogica {
 		Offset: dir % tamPagina,
 	}
 }
-
 func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error) {
 	parsed := ParseDireccionLogica(dirLogica, mmu.TamPagina)
 
 	// 1. Buscar en TLB
-	if marco, ok := mmu.TLB.Buscar(parsed.Pagina, pid); ok {
+	if marco, ok := mmu.TLB.Buscar(pid, parsed.Pagina); ok {
 		return marco*mmu.TamPagina + parsed.Offset, nil
 	}
 
@@ -196,12 +202,13 @@ func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error
 	}
 
 	// 3. Guardar en TLB
-	mmu.TLB.Agregar(parsed.Pagina, marco, pid)
+	mmu.TLB.Agregar(pid, parsed.Pagina, marco)
 
 	// 4. Calcular dirección física
 	return marco*mmu.TamPagina + parsed.Offset, nil
 }
 
+/*FUNCIONES TLB*/
 func (tlb *TLB) Buscar(pid int, pagina uint32) (uint32, bool) {
 	for _, entrada := range tlb.Entradas {
 		if entrada.PID == pid && entrada.Pagina == pagina {
@@ -211,6 +218,21 @@ func (tlb *TLB) Buscar(pid int, pagina uint32) (uint32, bool) {
 	}
 	// TLB miss
 	return 0, false
+}
+
+func (tlb *TLB) Agregar(pid int, pagina, marco uint32) {
+	// Buscar si ya existe
+	for i, entrada := range tlb.Entradas {
+		if entrada.PID == pid && entrada.Pagina == pagina {
+			tlb.Entradas[i].Marco = marco
+			return
+		}
+	}
+
+	// Si no existe, agregar al final
+	tlb.Entradas = append(tlb.Entradas, EntradaTLB{
+		PID: pid, Pagina: pagina, Marco: marco,
+	})
 }
 
 /*ConsultarPaginaEnMemoria*/
