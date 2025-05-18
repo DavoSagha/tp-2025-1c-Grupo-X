@@ -34,10 +34,9 @@ type DireccionLogica struct {
 
 /*TLB*/
 type EntradaTLB struct {
-	PID       int
-	Pagina    uint32
-	Marco     uint32
-	Timestamp time.Time // para implementar LRU
+	PID    int    // Proceso que hizo la traducción
+	Pagina uint32 // Página lógica
+	Marco  uint32 // ¡Este es el marco físico!
 }
 
 type TLB struct {
@@ -93,10 +92,10 @@ func main() {
 	/*CREAR ARCHIVO DE LOGS*/
 	InitLogger("cpu.log")
 
-	configM, errC := cargarConfig("config.json")
-	if errC != nil {
-		Logger.Error("El archivo de configuración no fue cargado correctamente.")
-	}
+	//configM, errC := cargarConfig("config.json")
+	//if errC != nil {
+	//	Logger.Error("El archivo de configuración no fue cargado correctamente.")
+	//}
 
 	http.HandleFunc("/dispatch", handleDispatch)
 	http.HandleFunc("/interrupt", handleInterrupt)
@@ -236,11 +235,54 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		Logger.Info("PID %d salta a la instrucción %d", pcb.PID, nuevoPC)
 		pcb.PC = nuevoPC
-	case "IO", "INIT_PROC", "DUMP_MEMORY", "EXIT":
+	case "IO":
+		if len(inst.Args) < 1 {
+			Logger.Error("IO mal formada")
+			return
+		}
+
+		duracion, err := strconv.Atoi(inst.Args[0])
+		if err != nil {
+			Logger.Error("IO: duración inválida")
+			return
+		}
+
+		Logger.Info("PID %d solicita operación de IO por %d ms", pcb.PID, duracion)
+
+		payload := map[string]any{
+			"pid":      pcb.PID,
+			"duracion": duracion,
+		}
+
+		err = hacerSyscall("io", payload)
+		if err != nil {
+			Logger.Error("Fallo en syscall IO: %v", err)
+			return
+		}
+
+		// ❗ No se avanza el PC: el proceso se bloquea
+		return
+	case "INIT_PROC":
+	case "DUMP_MEMORY", "EXIT":
 
 	default:
 		Logger.Error("Instrucción desconocida", "error", errors.New("Instrucción desconocida"))
 	}
+}
+
+/*SYSCALL GENERAL*/
+func hacerSyscall(endpoint string, payload any) error {
+	data, _ := json.Marshal(payload)
+	resp, err := http.Post("http://kernel/"+endpoint, "application/json", bytes.NewBuffer(data))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Kernel respondió con error: %s", resp.Status)
+	}
+	return nil
 }
 
 /*MMU, TRADUCCIÓN DIR LOGICA/FISICA*/
@@ -283,7 +325,7 @@ func (tlb *TLB) Buscar(pid int, pagina uint32) (uint32, bool) {
 	return 0, false
 }
 
-func (tlb *TLB) Agregar(pid int, pagina, marco uint32) {
+func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
 	// Buscar si ya existe
 	for i, entrada := range tlb.Entradas {
 		if entrada.PID == pid && entrada.Pagina == pagina {
