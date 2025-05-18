@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,31 @@ type InstruccionDecodificada struct {
 	Args []string
 }
 
+/*DIR LOGICA*/
+type DireccionLogica struct {
+	Pagina uint32
+	Offset uint32
+}
+
+/*TLB*/
+type EntradaTLB struct {
+	PID       int
+	Pagina    uint32
+	Marco     uint32
+	Timestamp time.Time // para implementar LRU
+}
+
+type TLB struct {
+	Entradas    []EntradaTLB
+	MaxEntradas int
+}
+
+type MMU struct {
+	TLB       *TLB
+	TamPagina uint32
+}
+
+/*ARCHIVO CONFIG*/
 type Config struct {
 	PortCPU          int    `json:"port_cpu"`
 	IPCPU            string `json:"ip_cpu"`
@@ -130,7 +156,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso) {
 		Logger.Info("Ejecutando instrucción NOOP para PID %d", pcb.PID)
 
 		// Esperamos un ciclo. Idealmente parametrizado, acá lo hacemos simbólicamente:
-		time.Sleep(time.Millisecond * configM.CicloCpuMs) // simulamos 1 ciclo = 100ms (configurable)
+		time.Sleep(time.Millisecond * time.Duration(configM.CicloCpuMs)) // simulamos 1 ciclo = 100ms (configurable)
 
 		// Avanzamos al siguiente paso en el código del proceso
 		pcb.PC += 1
@@ -145,6 +171,77 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso) {
 	default:
 		Logger.Error("Instrucción desconocida", "error", errors.New("Instrucción desconocida"))
 	}
+}
+
+/*MMU, TRADUCCIÓN DIR LOGICA/FISICA*/
+func ParseDireccionLogica(dir uint32, tamPagina uint32) DireccionLogica {
+	return DireccionLogica{
+		Pagina: dir / tamPagina,
+		Offset: dir % tamPagina,
+	}
+}
+
+func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error) {
+	parsed := ParseDireccionLogica(dirLogica, mmu.TamPagina)
+
+	// 1. Buscar en TLB
+	if marco, ok := mmu.TLB.Buscar(parsed.Pagina, pid); ok {
+		return marco*mmu.TamPagina + parsed.Offset, nil
+	}
+
+	// 2. Pedir a Memoria el marco para esa página
+	marco, err := mmu.ConsultarPaginaEnMemoria(pid, parsed.Pagina)
+	if err != nil {
+		return 0, err // puede ser page fault
+	}
+
+	// 3. Guardar en TLB
+	mmu.TLB.Agregar(parsed.Pagina, marco, pid)
+
+	// 4. Calcular dirección física
+	return marco*mmu.TamPagina + parsed.Offset, nil
+}
+
+func (tlb *TLB) Buscar(pid int, pagina uint32) (uint32, bool) {
+	for _, entrada := range tlb.Entradas {
+		if entrada.PID == pid && entrada.Pagina == pagina {
+			// ¡TLB hit!
+			return entrada.Marco, true
+		}
+	}
+	// TLB miss
+	return 0, false
+}
+
+/*ConsultarPaginaEnMemoria*/
+func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error) {
+	url := fmt.Sprintf("http://memoria/pagina", pid, pagina)
+	body := map[string]any{
+		"pid":    pid,
+		"pagina": pagina,
+	}
+
+	jsonData, _ := json.Marshal(body)
+
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("error al consultar Memoria: %s", resp.Status)
+	}
+
+	var respuesta struct {
+		Frame uint32 `json:"frame"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&respuesta); err != nil {
+		return 0, err
+	}
+
+	return respuesta.Frame, nil
 }
 
 /*F para crear un log en el archivo*/
