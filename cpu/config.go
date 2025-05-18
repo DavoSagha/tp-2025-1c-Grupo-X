@@ -1,6 +1,6 @@
 package main
 
-import (
+/*import (
 	"fmt"
 
 	"github.com/spf13/viper"
@@ -28,4 +28,4 @@ func CargarConfig() Config {
 
 	fmt.Println("⚙️ Config cargada: ", cfg)
 	return cfg
-}
+}*/

@@ -2,10 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
-
-	"log/slog"
 )
 
 type Proceso struct {
@@ -13,19 +14,99 @@ type Proceso struct {
 	PC  int `json:"pc"`
 }
 
-func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
+type Config struct {
+	PortCPU          int    `json:"port_cpu"`
+	IPCPU            string `json:"ip_cpu"`
+	IPMemory         string `json:"ip_memory"`
+	PortMemory       int    `json:"port_memory"`
+	IPKernel         string `json:"ip_kernel"`
+	PortKernel       int    `json:"port_kernel"`
+	TLBEntries       int    `json:"tlb_entries"`
+	TLBReplacement   string `json:"tlb_replacement"`
+	CacheEntries     int    `json:"cache_entries"`
+	CacheReplacement string `json:"cache_replacement"`
+	CacheDelay       int    `json:"cache_delay"`
+	LogLevel         string `json:"log_level"`
+}
 
-	http.HandleFunc("/execute", handleExecute)
+func main() {
+
+	/*CREAR ARCHIVO DE LOGS*/
+	InitLogger("cpu.log")
+
+	/*CARGAR ARCHIVO DE CONFIGURACIÓN*/
+	configM, errC := cargarConfig("config.json")
+	if errC != nil {
+		Logger.Error("El archivo de configuración no fue cargado correctamente.")
+	}
+
 	http.HandleFunc("/dispatch", handleDispatch)
 	http.HandleFunc("/interrupt", handleInterrupt)
+	http.HandleFunc("/execute", handleExecute)
 
-	slog.Info("Servidor de CPU iniciado", "puerto", 8003)
+	Logger.Info("Servidor de CPU iniciado", "puerto", 8003)
 	err := http.ListenAndServe(":8003", nil)
 	if err != nil {
-		slog.Error("Error al iniciar el servidor de CPU", "error", err)
+		Logger.Error("Error al iniciar el servidor de CPU", "error", err)
 	}
+}
+
+/*FUNCIONES CICLO DE ISNTRUCCION*/
+
+func fetch(pid int, pc int) (string, error) {
+	//CAMBIAR A LA DIRECCION DEL ENDPOINT DE MEMORIA DE SEBAS
+	url := fmt.Sprintf("http://memoria:8080/leer-instruccion?pid=%d&pc=%d", pid, pc)
+
+	resp, err := http.Get(url)
+	if err != nil {
+		Logger.Error("error al hacer GET a memoria: %w", err)
+		return "", fmt.Errorf("error al hacer GET a memoria: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		Logger.Error("memoria devolvió status: %d", resp.StatusCode)
+		return "", fmt.Errorf("memoria devolvió status: %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		Logger.Error("error leyendo cuerpo de respuesta: %w", err)
+		return "", fmt.Errorf("error leyendo cuerpo de respuesta: %w", err)
+	}
+
+	return string(body), nil
+}
+
+/*F para crear un log en el archivo*/
+var Logger *slog.Logger
+
+func InitLogger(nombreArchivo string) {
+	archivo, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		panic("No se pudo abrir el archivo de log: " + err.Error())
+	}
+
+	handler := slog.NewJSONHandler(archivo, nil) // o usar NewTextHandler si querés logs legibles
+	Logger = slog.New(handler)
+}
+
+/*F para cargar a una variable los datos de config.json*/
+func cargarConfig(path string) (Config, error) {
+	var configL Config
+
+	file, err := os.ReadFile(path)
+
+	if err != nil {
+		return configL, err
+	}
+
+	err = json.Unmarshal(file, &configL)
+	if err != nil {
+		return configL, err
+	}
+
+	return configL, nil
 }
 
 func handleExecute(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +123,6 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
 
-	
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Proceso recibido OK"))
 }
