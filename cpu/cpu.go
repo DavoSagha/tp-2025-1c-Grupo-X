@@ -160,8 +160,40 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		time.Sleep(time.Millisecond * time.Duration(configM.CicloCpuMs)) // simulamos 1 ciclo = 100ms (configurable)
 
 		// Avanzamos al siguiente paso en el código del proceso
-		pcb.PC += 1
+		pcb.PC++
+
 	case "WRITE":
+		if len(inst.Args) < 2 {
+			Logger.Error("WRITE mal formada")
+			return
+		}
+
+		// Parseo de la dirección lógica
+		dirLogica, err := strconv.ParseUint(inst.Args[0], 10, 32)
+		if err != nil {
+			Logger.Error("WRITE: dirección inválida")
+			return
+		}
+
+		dato := inst.Args[1]
+
+		// Traducción a dirección física
+		dirFisica, err := mmu.Traducir(pcb.PID, uint32(dirLogica))
+		if err != nil {
+			Logger.Error("Fallo en traducción de WRITE: %v", err)
+			return
+		}
+
+		Logger.Info("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica)
+
+		// Enviar a Memoria (si ya tenés cliente armado)
+		/*err = memoria.Write(dirFisica, dato)
+		if err != nil {
+			Logger.Error("Fallo en escritura real: %v", err)
+			return
+		}*/
+
+		pcb.PC++
 
 	case "READ":
 		if len(inst.Args) < 2 {
@@ -191,7 +223,19 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		Logger.Info("Datos leídos por PID %d: %v", pcb.PID, data)
 		*/
 	case "GOTO":
+		if len(inst.Args) < 1 {
+			Logger.Error("GOTO mal formado")
+			return
+		}
 
+		nuevoPC, err := strconv.Atoi(inst.Args[0])
+		if err != nil {
+			Logger.Error("GOTO: valor de PC inválido")
+			return
+		}
+
+		Logger.Info("PID %d salta a la instrucción %d", pcb.PID, nuevoPC)
+		pcb.PC = nuevoPC
 	case "IO", "INIT_PROC", "DUMP_MEMORY", "EXIT":
 
 	default:
