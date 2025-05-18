@@ -10,5 +10,6 @@
     "cache_entries": 10,
     "cache_replacement": "CLOCK",
     "cache_delay": 10,
-    "log_level": "DEBUG"
+    "log_level": "DEBUG",
+    "ciclo_cpu_ms": 100
 }

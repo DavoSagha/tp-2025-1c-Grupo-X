@@ -2,16 +2,26 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
+	"time"
 )
 
+/*ENTRADA FETCH*/
 type Proceso struct {
 	PID int `json:"pid"`
 	PC  int `json:"pc"`
+}
+
+/*SALIDA DECODE*/
+type InstruccionDecodificada struct {
+	Tipo string
+	Args []string
 }
 
 type Config struct {
@@ -27,14 +37,35 @@ type Config struct {
 	CacheReplacement string `json:"cache_replacement"`
 	CacheDelay       int    `json:"cache_delay"`
 	LogLevel         string `json:"log_level"`
+	CicloCpuMs       int    `json:"ciclo_cpu_ms"`
 }
+
+/*F para cargar a una variable los datos de config.json*/
+func cargarConfig(path string) (Config, error) {
+	var configL Config
+
+	file, err := os.ReadFile(path)
+
+	if err != nil {
+		return configL, err
+	}
+
+	err = json.Unmarshal(file, &configL)
+	if err != nil {
+		return configL, err
+	}
+
+	return configL, nil
+}
+
+/*CARGAR ARCHIVO DE CONFIGURACIÓN*/
+var configM Config
 
 func main() {
 
 	/*CREAR ARCHIVO DE LOGS*/
 	InitLogger("cpu.log")
 
-	/*CARGAR ARCHIVO DE CONFIGURACIÓN*/
 	configM, errC := cargarConfig("config.json")
 	if errC != nil {
 		Logger.Error("El archivo de configuración no fue cargado correctamente.")
@@ -78,6 +109,44 @@ func fetch(pid int, pc int) (string, error) {
 	return string(body), nil
 }
 
+func decode(instruccion string) (*InstruccionDecodificada, error) {
+	partes := strings.Fields(instruccion)
+	if len(partes) == 0 {
+		Logger.Error("instrucción vacía", "error", errors.New("instrucción vacía"))
+		return nil, errors.New("instrucción vacía")
+	}
+
+	Logger.Info("Instrucción decodificada con éxito")
+	return &InstruccionDecodificada{
+		Tipo: partes[0],
+		Args: partes[1:],
+	}, nil
+}
+
+func execute(inst *InstruccionDecodificada, pcb *Proceso) {
+
+	switch inst.Tipo {
+	case "NOOP":
+		Logger.Info("Ejecutando instrucción NOOP para PID %d", pcb.PID)
+
+		// Esperamos un ciclo. Idealmente parametrizado, acá lo hacemos simbólicamente:
+		time.Sleep(time.Millisecond * configM.CicloCpuMs) // simulamos 1 ciclo = 100ms (configurable)
+
+		// Avanzamos al siguiente paso en el código del proceso
+		pcb.PC += 1
+	case "WRITE":
+
+	case "READ":
+
+	case "GOTO":
+
+	case "IO", "INIT_PROC", "DUMP_MEMORY", "EXIT":
+
+	default:
+		Logger.Error("Instrucción desconocida", "error", errors.New("Instrucción desconocida"))
+	}
+}
+
 /*F para crear un log en el archivo*/
 var Logger *slog.Logger
 
@@ -89,24 +158,6 @@ func InitLogger(nombreArchivo string) {
 
 	handler := slog.NewJSONHandler(archivo, nil) // o usar NewTextHandler si querés logs legibles
 	Logger = slog.New(handler)
-}
-
-/*F para cargar a una variable los datos de config.json*/
-func cargarConfig(path string) (Config, error) {
-	var configL Config
-
-	file, err := os.ReadFile(path)
-
-	if err != nil {
-		return configL, err
-	}
-
-	err = json.Unmarshal(file, &configL)
-	if err != nil {
-		return configL, err
-	}
-
-	return configL, nil
 }
 
 func handleExecute(w http.ResponseWriter, r *http.Request) {
