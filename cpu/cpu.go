@@ -150,7 +150,7 @@ func decode(instruccion string) (*InstruccionDecodificada, error) {
 	}, nil
 }
 
-func execute(inst *InstruccionDecodificada, pcb *Proceso) {
+func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	switch inst.Tipo {
 	case "NOOP":
@@ -162,15 +162,34 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso) {
 		// Avanzamos al siguiente paso en el código del proceso
 		pcb.PC += 1
 	case "WRITE":
+
+	case "READ":
 		if len(inst.Args) < 2 {
 			Logger.Error("READ mal formada")
 			return
 		}
-		dirLogica, _ := strconv.ParseUint(inst.Args[0], 10, 32)
+		dirLogica, err := strconv.ParseUint(inst.Args[0], 10, 32)
+		if err != nil {
+			Logger.Error("READ: dirección inválida")
+			return
+		}
 		tamanio, _ := strconv.ParseUint(inst.Args[1], 10, 32)
+		dirFisica, err := mmu.Traducir(pcb.PID, uint32(dirLogica))
+		if err != nil {
+			Logger.Error("Fallo en traducción de READ: %v", err)
+			return
+		}
+		Logger.Info("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica)
+		pcb.PC++
 
-	case "READ":
-
+		/* //Para que la CPU realmente obtenga los datos, agregás esto. Pero deberia tener MemoriaClient.
+		data, err := memoria.Read(dirFisica, uint32(tamanio))
+		if err != nil {
+		Logger.Error("Fallo en lectura real: %v", err)
+		return
+		}
+		Logger.Info("Datos leídos por PID %d: %v", pcb.PID, data)
+		*/
 	case "GOTO":
 
 	case "IO", "INIT_PROC", "DUMP_MEMORY", "EXIT":
