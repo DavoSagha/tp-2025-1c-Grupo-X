@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -30,7 +31,7 @@ type PCB struct {
 	CurrentState     string             // NEW, READY, EXEC, etc.
 	StateMetrics     map[string]int     //Listado de estados y cuántas veces pasó el proceso por ellos
 	TimeMetrics      map[string]float64 //Listado de estados y cuánto tiempo en ms permaneció el proceso en ellos
-	LastStateChange  time.Time          //El momento del último cambio de estado, usado para medir cuanto tiempo estuve en el estado
+	LastStateChange  int64              //El momento del último cambio de estado, usado para medir cuanto tiempo estuve en el estado
 	BurstEstimate    float64            // Estimación de Ráfaga para SJF
 	ProgramCounter   int                // Index actual de Instrucción
 	Filename         string             // Ruta al archivo de Pseudocódigo que extraemos del request
@@ -234,7 +235,24 @@ func (q *PCBQueue) Length() int {
 
 func consultarMemoria(pcb *PCB) bool {
 
-	b, err := json.Marshal(pcb)
+	data, err := os.ReadFile(pcb.Filename)
+	if err != nil {
+		slog.Error("Error leyendo pseudocódigo", "err", err)
+		return false
+	}
+
+	instrucciones := strings.Split(strings.TrimSpace(string(data)), "\n")
+
+	payload := struct {
+		PID    int      `json:"pid"`
+		Codigo []string `json:"codigo"`
+		Tamano int      `json:"tamano"`
+	}{
+		PID:    pcb.PID,
+		Codigo: instrucciones,
+		Tamano: pcb.MemorySize}
+
+	b, err := json.Marshal(payload)
 	if err != nil {
 		fmt.Println("Error al serializar PCB:", err)
 		return false
@@ -242,8 +260,8 @@ func consultarMemoria(pcb *PCB) bool {
 
 	body := bytes.NewBuffer(b)
 	slog.Info("## Realizamos handshake con Memoria")
-	url := fmt.Sprintf("http://%s:%d/inicializar", configKer.Ip_memory, configKer.Port_memory)
-	resp, err := http.Post(fmt.Sprintf(url, "application/json", body))
+	url := fmt.Sprintf("http://%s:%d/cargar_proceso", configKer.Ip_memory, configKer.Port_memory)
+	resp, err := http.Post(url, "application/json", body)
 	if err != nil {
 		slog.Info("## Error al hacer handshake con Memoria")
 		os.Exit(1)
@@ -258,6 +276,10 @@ func consultarMemoria(pcb *PCB) bool {
 	fmt.Printf("Fallo al inicializar. Código: %d\n", resp.StatusCode)
 	return false
 
+}
+
+func (q *PCBQueue) EnqueueFront(pcb *PCB) {
+	q.items = append([]*PCB{pcb}, q.items...)
 }
 
 func finalizarProceso(pcb *PCB) {
@@ -307,11 +329,11 @@ func intentarInicializarSiguiente() {
 }
 
 func (pcb *PCB) CambiarEstado(nuevoEstado string) {
-	now := time.Now()
+	now := time.Now().UnixMilli()
 
 	// Si no es la primera vez (es decir, tiene un estado anterior)
-	if !pcb.LastStateChange.IsZero() {
-		duracion := now.Sub(pcb.LastStateChange).Seconds() * 1000 // milisegundos
+	if pcb.LastStateChange != 0 {
+		duracion := float64(now - pcb.LastStateChange) // milisegundos
 		pcb.TimeMetrics[pcb.CurrentState] += duracion
 	}
 	slog.Info("Cambio de estado",
