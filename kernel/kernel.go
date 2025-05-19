@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"strconv"
 	"time"
-	"honnef.co/go/tools/config"
 )
 
 type Config struct {
@@ -26,23 +26,23 @@ type Config struct {
 }
 
 type PCB struct {
-	PID int
-	CurrentState string   // NEW, READY, EXEC, etc.
-	StateMetrics map[string]int //Listado de estados y cuántas veces pasó el proceso por ellos
-	TimeMetrics map[string]float64 //Listado de estados y cuánto tiempo en ms permaneció el proceso en ellos
-	LastStateChange time.Time //El momento del último cambio de estado, usado para medir cuanto tiempo estuve en el estado
-	BurstEstimate float64  // Estimación de Ráfaga para SJF
-	ProgramCounter int      // Index actual de Instrucción
-	Filename string   // Ruta al archivo de Pseudocódigo que extraemos del request
-	MemorySize int      // Cantidad de páginas requeridas en memoria que extraemos del request
-	PagesTableNumber int //Número de la tabla de páginas que devuelve Memoria al inicializar el proceso
+	PID              int
+	CurrentState     string             // NEW, READY, EXEC, etc.
+	StateMetrics     map[string]int     //Listado de estados y cuántas veces pasó el proceso por ellos
+	TimeMetrics      map[string]float64 //Listado de estados y cuánto tiempo en ms permaneció el proceso en ellos
+	LastStateChange  time.Time          //El momento del último cambio de estado, usado para medir cuanto tiempo estuve en el estado
+	BurstEstimate    float64            // Estimación de Ráfaga para SJF
+	ProgramCounter   int                // Index actual de Instrucción
+	Filename         string             // Ruta al archivo de Pseudocódigo que extraemos del request
+	MemorySize       int                // Cantidad de páginas requeridas en memoria que extraemos del request
+	PagesTableNumber int                //Número de la tabla de páginas que devuelve Memoria al inicializar el proceso
 }
 
 type PCBQueue struct {
 	items []*PCB
 }
 
-//Crea una nueva cola de procesos
+// Crea una nueva cola de procesos
 func NewPCBQueue() *PCBQueue {
 	return &PCBQueue{items: []*PCB{}}
 }
@@ -84,7 +84,7 @@ func LoadConfig(path string) (Config, error) {
 }
 
 // VARIABLES GLOBALES
-var config Config
+var configKer Config
 var processes []*PCB
 var nextPID = 1
 var colaNew = NewPCBQueue()
@@ -103,11 +103,10 @@ func main() {
 		slog.Error("Error loading config", "error", err)
 		return
 	}
-	config = conf
+	configKer = conf
 
 	// Establecemos log level
-	slog.SetLogLoggerLevel(getLogLevel(config))
-
+	slog.SetLogLoggerLevel(getLogLevel(configKer))
 
 	// Syscall INIT_PROC
 	http.HandleFunc("/createProcess", handleCreateProcess)
@@ -119,19 +118,19 @@ func main() {
 
 	//Leemos argumentos iniciales
 	initialFilename := os.Args[1]
-    initialSize, err := strconv.Atoi(os.Args[2])
+	initialSize, err := strconv.Atoi(os.Args[2])
 	if err != nil {
-        fmt.Println("Tamaño inválido:", os.Args[2])
-        return
-    }
+		fmt.Println("Tamaño inválido:", os.Args[2])
+		return
+	}
 
 	//Creación de Proceso Inicial
 	initialPCB := createProcess(initialFilename, initialSize)
-	slog.Info("Creando proceso inicial", "PCB Inicial", initialPCB) 
-	
+	slog.Info("Creando proceso inicial", "PCB Inicial", initialPCB)
+
 	// Iniciamos el servidor
-	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(config.Port_kernel))
-	err = http.ListenAndServe(":"+strconv.Itoa(config.Port_kernel), nil)
+	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
+	err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
 	if err != nil {
 		slog.Error("Error al iniciar el servidor de Kernel", "error", err)
 	}
@@ -168,38 +167,37 @@ func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
 	}*/
 	createdPCB := createProcess(filename, size)
 	colaNew.Enqueue(createdPCB)
-	
+
 	if consultarMemoria(createdPCB) {
 		createdPCB.CambiarEstado("READY")
 		colaReady.Enqueue(createdPCB)
-	} 
+	}
 
 	w.Write([]byte(fmt.Sprintf("Proceso %d creado con tamaño %d en NEW\n", createdPCB.PID, size)))
 }
-
 
 func handleSchedule(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Kernel: planificando procesos", "metodo", r.Method)
 	w.Write([]byte("Kernel: planificando procesos..."))
 }
 
-func createProcess (filename string, size int) (*PCB){
+func createProcess(filename string, size int) *PCB {
 	//Acá faltaría la llamada a Memoria para inicializarlo (Confirmar si hay espacio, Reservarlo, y obtener la tabla de páginas)
 
 	pcb := &PCB{
-		PID: nextPID,
-		CurrentState: "NEW",
-		LastStateChange: 0,
-		StateMetrics: make(map[string]int),
-		TimeMetrics: make(map[string]float64),
-		BurstEstimate: 0,
-		ProgramCounter: 0,
-		Filename: filename,
-		MemorySize: size,
+		PID:              nextPID,
+		CurrentState:     "NEW",
+		LastStateChange:  0,
+		StateMetrics:     make(map[string]int),
+		TimeMetrics:      make(map[string]float64),
+		BurstEstimate:    0,
+		ProgramCounter:   0,
+		Filename:         filename,
+		MemorySize:       size,
 		PagesTableNumber: -1}
 
 	processes = append(processes, pcb)
-		
+
 	slog.Info("Proceso creado", "PID", pcb.PID, "filename", filename, "size", size)
 	nextPID++
 
@@ -219,10 +217,6 @@ func (q *PCBQueue) Dequeue() *PCB {
 	return first
 }
 
-func (q *PCBQueue) EnqueueFront(pcb *PCB) {
-	q.items = append([]*PCB{pcb}, q.items...)
-}
-
 func (q *PCBQueue) Peek() *PCB {
 	if len(q.items) == 0 {
 		return nil
@@ -238,20 +232,20 @@ func (q *PCBQueue) Length() int {
 	return len(q.items)
 }
 
-func consultarMemoria(pcb *PCB) bool{
+func consultarMemoria(pcb *PCB) bool {
 
 	b, err := json.Marshal(pcb)
 	if err != nil {
-			fmt.Println("Error al serializar PCB:", err)
-			return false
+		fmt.Println("Error al serializar PCB:", err)
+		return false
 	}
 
 	body := bytes.NewBuffer(b)
-	log.Printf("## Realizamos handshake con Memoria")
-	url := fmt.Sprintf("http://%s:%d/inicializar", config.Ip_memory, config.Port_memory)
-	resp, err := http.Post(fmt.Sprintf(url, "application/json", body)
+	slog.Info("## Realizamos handshake con Memoria")
+	url := fmt.Sprintf("http://%s:%d/inicializar", configKer.Ip_memory, configKer.Port_memory)
+	resp, err := http.Post(fmt.Sprintf(url, "application/json", body))
 	if err != nil {
-		log.Printf("## Error al hacer handshake con Memoria")
+		slog.Info("## Error al hacer handshake con Memoria")
 		os.Exit(1)
 	}
 	defer resp.Body.Close()
@@ -268,12 +262,12 @@ func consultarMemoria(pcb *PCB) bool{
 
 func finalizarProceso(pcb *PCB) {
 	slog.Info("Finalizando proceso", "PID", pcb.PID)
-	
+
 	// Mandamos a memoria que libere recursos
 	data := map[string]int{"pid": pcb.PID}
 	jsonData, _ := json.Marshal(data)
 
-	url := fmt.Sprintf("http://%s:%d/finalizar", config.Ip_memory, config.Port_memory)
+	url := fmt.Sprintf("http://%s:%d/finalizar", configKer.Ip_memory, configKer.Port_memory)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		slog.Error("Error al finalizar proceso en Memoria", "error", err)
@@ -282,7 +276,10 @@ func finalizarProceso(pcb *PCB) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
-		slog.Info("Memoria liberada correctamente", "PID", pcb.PID)
+		slog.Info("Proceso finalizado",
+			"PID", pcb.PID,
+			"Métricas de Estados", pcb.StateMetrics,
+			"Tiempos por Estado (ms)", pcb.TimeMetrics)
 	} else {
 		slog.Warn("Memoria no respondió correctamente", "code", resp.StatusCode)
 	}
@@ -297,7 +294,7 @@ func intentarInicializarSiguiente() {
 		return
 	}
 
-	siguiente := colaNewAux.Dequeue()
+	siguiente := colaNew.Dequeue()
 	if consultarMemoria(siguiente) {
 		siguiente.CambiarEstado("READY")
 		colaReady.Enqueue(siguiente)
@@ -317,7 +314,13 @@ func (pcb *PCB) CambiarEstado(nuevoEstado string) {
 		duracion := now.Sub(pcb.LastStateChange).Seconds() * 1000 // milisegundos
 		pcb.TimeMetrics[pcb.CurrentState] += duracion
 	}
-
+	slog.Info("Cambio de estado",
+		"PID", pcb.PID,
+		"de", pcb.CurrentState,
+		"a", nuevoEstado,
+		"veces_en_estado_anterior", pcb.StateMetrics[pcb.CurrentState],
+		"tiempo_en_estado_anterior_ms", fmt.Sprintf("%.2f", pcb.TimeMetrics[pcb.CurrentState]),
+	)
 	// Actualiza métricas de estado
 	pcb.StateMetrics[nuevoEstado]++
 	pcb.CurrentState = nuevoEstado
