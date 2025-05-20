@@ -36,7 +36,50 @@ type PCB struct {
 	ProgramCounter   int                // Index actual de Instrucción
 	Filename         string             // Ruta al archivo de Pseudocódigo que extraemos del request
 	MemorySize       int                // Cantidad de páginas requeridas en memoria que extraemos del request
-	PagesTableNumber int                //Número de la tabla de páginas que devuelve Memoria al inicializar el proceso
+	PagesTableNumber int                // Número de la tabla de páginas que devuelve Memoria al inicializar el proceso
+}
+
+type DispositivoIO struct {
+	Name  string
+	State string // "DISPONIBLE" o "OCUPADO"
+	Ip    string
+	Port  int
+}
+
+type RequestFromIO struct {
+	Name    string `json:"name"`
+	Ip_io   string `json:"ip_io"`
+	Port_io int    `json:"port_io"`
+}
+
+var dispositivosIO map[string]DispositivoIO // Alli se guardan todos los dispositivos IO
+
+// Manejamos handshake de IO
+func handleIO(w http.ResponseWriter, r *http.Request) {
+	slog.Info("Kernel: Recibimos un handshake de IO")
+
+	decoder := json.NewDecoder(r.Body)
+	var data RequestFromIO
+	err := decoder.Decode(&data)
+	if err != nil {
+		slog.Error("Kernel: Error al recibir el handshake de IO", "error", err)
+		panic(err)
+	}
+	_, ok := dispositivosIO[data.Name]
+	// Si todavia no tenemos dispositivo con este nombre
+	if !ok {
+		dispositivosIO[data.Name] = DispositivoIO{
+			Name:  data.Name,
+			Ip:    data.Ip_io,
+			Port:  data.Port_io,
+			State: "DISPONIBLE",
+		}
+		slog.Info("Kernel: Nuevo dispositivo de IO fue conectado exitosamente", "nombre", data.Name, "ip", data.Ip_io, "puerto", data.Port_io)
+	} else {
+		slog.Error("Kernel: Nuevo dispositivo de IO no fue conectado ya que existe uno con el mismo nombre")
+	}
+
+	w.WriteHeader(http.StatusOK)
 }
 
 type PCBQueue struct {
@@ -115,6 +158,9 @@ func main() {
 	// Interno para debugging/testing
 	http.HandleFunc("/schedule", handleSchedule)
 
+	// Manejar handshake de IO
+	http.HandleFunc("/io", handleIO)
+
 	slog.Info("Servidor de Kernel iniciado", "puerto", 8001)
 
 	//Leemos argumentos iniciales
@@ -128,6 +174,8 @@ func main() {
 	//Creación de Proceso Inicial
 	initialPCB := createProcess(initialFilename, initialSize)
 	slog.Info("Creando proceso inicial", "PCB Inicial", initialPCB)
+
+	dispositivosIO = map[string]DispositivoIO{}
 
 	// Iniciamos el servidor
 	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
