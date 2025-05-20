@@ -120,7 +120,7 @@ func main() {
 	defer resp.Body.Close()
 	slog.Info("## Handshake con Kernel fue realizado exitosamente")
 
-	// Establecemos una funcion para manejar peticiones
+	// Establecemos un ENDPOINT de manejo de peticiones
 	http.HandleFunc("/handlePeticion", iniciarIO)
 
 	// Iniciamos el servidor
@@ -133,13 +133,6 @@ func main() {
 }
 
 func iniciarIO(w http.ResponseWriter, r *http.Request) {
-	// Verificamos que el metodo de request is POST
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		slog.Error("## Error al recibir una peticion de Kernel")
-		return
-	}
-
 	// Recibimos request body
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -149,7 +142,7 @@ func iniciarIO(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
-	// Convertimos JSON data en go struct
+	// Convertimos body que esta en JSON en typo RequestFromKernel
 	var data RequestFromKernel
 	err = json.Unmarshal(body, &data)
 	if err != nil {
@@ -163,6 +156,6 @@ func iniciarIO(w http.ResponseWriter, r *http.Request) {
 	time.Sleep(time.Duration(data.Time * 1000000000))
 	slog.Info("## Fin de IO", "PID", data.PID)
 
-	// Informamos al Kernel que finalizó la solicitud de I/O
+	// Informamos al Kernel que la solicitud de I/O fue finalizada exitosamente
 	w.WriteHeader(http.StatusOK)
 }
