@@ -18,6 +18,8 @@ type Config struct {
 	Port_memory             int     `json:"port_memory"`
 	Ip_kernel               string  `json:"ip_kernel"`
 	Port_kernel             int     `json:"port_kernel"`
+	Ip_cpu                  string  `json:"ip_cpu"`
+	Port_cpu                int     `json:"port_cpu"`
 	Scheduler_algorithm     string  `json:"scheduler_algorithm"`
 	Alpha                   float32 `json:"alpha"`
 	Ready_ingress_algorithm string  `json:"ready_ingress_algorithm"`
@@ -37,6 +39,10 @@ type PCB struct {
 	Filename         string             // Ruta al archivo de Pseudocódigo que extraemos del request
 	MemorySize       int                // Cantidad de páginas requeridas en memoria que extraemos del request
 	PagesTableNumber int                // Número de la tabla de páginas que devuelve Memoria al inicializar el proceso
+}
+type Syscall struct {
+	PID    int      `json:"pid"`
+	Params []string `json:"params"`
 }
 
 type DispositivoIO struct {
@@ -155,13 +161,13 @@ func main() {
 	// Syscall INIT_PROC
 	http.HandleFunc("/createProcess", handleCreateProcess)
 
+	http.HandleFunc("/syscall", handleSyscall)
+
 	// Interno para debugging/testing
 	http.HandleFunc("/schedule", handleSchedule)
 
 	// Manejar handshake de IO
 	http.HandleFunc("/io", handleIO)
-
-	slog.Info("Servidor de Kernel iniciado", "puerto", 8001)
 
 	//Leemos argumentos iniciales
 	initialFilename := os.Args[1]
@@ -184,7 +190,115 @@ func main() {
 		slog.Error("Error al iniciar el servidor de Kernel", "error", err)
 	}
 
+	slog.Info("Servidor de Kernel iniciado", "puerto", strconv.Itoa(configKer.Port_kernel))
+
 	fmt.Scanln()
+
+	if consultarMemoria(initialPCB) {
+		initialPCB.CambiarEstado("READY")
+		colaReady.Enqueue(initialPCB)
+		ejecutarProceso(initialPCB.PID, initialPCB.ProgramCounter)
+	}
+
+}
+
+func handleSyscall(w http.ResponseWriter, r *http.Request) {
+
+	// Extraer nombre de syscall desde el path
+	syscallName := strings.TrimPrefix(r.URL.Path, "/syscall ")
+
+	// Parsear el body
+	var syscall Syscall
+	if err := json.NewDecoder(r.Body).Decode(&syscall); err != nil {
+		http.Error(w, "JSON inválido", http.StatusBadRequest)
+		return
+	}
+
+	switch syscallName {
+	case "IO":
+		if len(syscall.Params) < 2 {
+			slog.Info("Faltan parámetros para IO, se esperan [nombreDispositivo, tiempo]")
+			return
+		}
+		nombreDispositivo := strings.TrimSpace(syscall.Params[0])
+		if nombreDispositivo == "" {
+			slog.Error("PID %d - Nombre de dispositivo vacío", syscall.PID)
+			finalizarProceso(processes[syscall.PID])
+			return
+		}
+
+		if !existeDispositivo(nombreDispositivo) {
+			slog.Error("PID %d - Dispositivo %s no existe", syscall.PID, nombreDispositivo)
+			finalizarProceso(processes[syscall.PID])
+			return
+		}
+
+		t, err := strconv.Atoi(syscall.Params[1])
+		if err != nil || t <= 0 {
+			slog.Error("PID %d - Tiempo inválido para IO: %s", syscall.PID, syscall.Params[1])
+			finalizarProceso(processes[syscall.PID])
+			return
+		}
+
+		manejarIO(syscall.PID, nombreDispositivo, t) //dejo pendiente de desarrollo manejarIO
+
+	case "INIT_PROC":
+		colaExec.Dequeue()
+		if len(syscall.Params) < 2 {
+			slog.Info("Faltan parámetros para INIT_PROC, se esperan [nombreArchivo, tamanio]")
+			return
+		}
+		nombreArchivo := strings.TrimSpace(syscall.Params[0])
+		if nombreArchivo == "" {
+			slog.Error("Nombre de archivo vacío")
+			return
+		}
+
+		tamanio, err := strconv.Atoi(syscall.Params[1])
+		if err != nil || tamanio <= 0 {
+			slog.Error("Tamaño inválido: %s", syscall.Params[1])
+			return
+		}
+		crearProceso(syscall.PID, nombreArchivo, tamanio) //falta terminar de definir el flujo que va a tener, como cambiar en handlerCreateProcess y demás.
+
+	case "DUMP_MEMORY":
+		colaExec.Dequeue()
+		realizarDump(syscall.PID)
+
+	case "EXIT":
+		colaExec.Dequeue()
+		finalizarProceso(processes[syscall.PID])
+
+	}
+}
+
+func ejecutarProceso(pid int, pc int) {
+
+	slog.Info("## (%d) - Dispatch hacia CPU con PC: %d", pid, pc)
+
+	url := fmt.Sprintf("http://%s:%d/dispatch", configKer.Ip_cpu, configKer.Port_cpu)
+
+	// Armamos el JSON del cuerpo
+	payload := map[string]int{
+		"pid": pid,
+		"pc":  pc,
+	}
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		slog.Error("PID %d - Error al serializar JSON para dispatch: %v", pid, err)
+		finalizarProceso(processes[pid])
+		return
+	}
+
+	// Enviamos el request
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		slog.Error("PID %d - Error al enviar a CPU: %v", pid, err)
+		finalizarProceso(processes[pid])
+		return
+	}
+
+	slog.Info("PID %d - Enviado correctamente a CPU", pid)
 
 }
 
@@ -228,6 +342,25 @@ func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
 func handleSchedule(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Kernel: planificando procesos", "metodo", r.Method)
 	w.Write([]byte("Kernel: planificando procesos..."))
+}
+
+func realizarDump(pid int) {
+
+	colaExec.Dequeue()
+	processes[pid].CambiarEstado("BLOCKED")
+	colaBlocked.Enqueue(processes[pid])
+
+	url := fmt.Sprintf("http://%s:%d/dump_memory %d", configKer.Ip_memory, configKer.Port_memory, pid)
+	resp, err := http.Get(url)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		slog.Error("PID %d - Error al pedir DUMP_MEMORY: %v", pid, err)
+		finalizarProceso(processes[pid])
+		return
+	}
+
+	colaBlocked.Dequeue()
+	processes[pid].CambiarEstado("READY")
+	colaReady.Enqueue(processes[pid])
 }
 
 func createProcess(filename string, size int) *PCB {
@@ -395,6 +528,11 @@ func (pcb *PCB) CambiarEstado(nuevoEstado string) {
 	pcb.StateMetrics[nuevoEstado]++
 	pcb.CurrentState = nuevoEstado
 	pcb.LastStateChange = now
+}
+
+func existeDispositivo(nombre string) bool {
+	_, existe := dispositivosIO[nombre]
+	return existe
 }
 
 /*func readInstructions(path string) ([]string, error) {
