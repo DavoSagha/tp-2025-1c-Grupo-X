@@ -16,8 +16,9 @@ import (
 
 /*ENTRADA FETCH*/
 type Proceso struct {
-	PID int `json:"pid"`
-	PC  int `json:"pc"`
+	PID       int `json:"pid"`
+	PC        int `json:"pc"`
+	TERMINADO bool
 }
 
 /*SALIDA DECODE*/
@@ -97,9 +98,8 @@ func main() {
 	//	Logger.Error("El archivo de configuración no fue cargado correctamente.")
 	//}
 
-	http.HandleFunc("/dispatch", handleDispatch)
-	http.HandleFunc("/interrupt", handleInterrupt)
-	http.HandleFunc("/execute", handleExecute)
+	http.HandleFunc("/dispatch", handleDispatch)   //localhost:123.99.900:8080/dispatch
+	http.HandleFunc("/interrupt", handleInterrupt) //localhost:123.99.900:8080/interrupt
 
 	Logger.Info("Servidor de CPU iniciado", "puerto", 8003)
 	err := http.ListenAndServe(":8003", nil)
@@ -112,9 +112,7 @@ func main() {
 
 func fetch(pid int, pc int) (string, error) {
 	//CAMBIAR A LA DIRECCION DEL ENDPOINT DE MEMORIA DE SEBAS
-	url := fmt.Sprintf("http://memoria:8080/leer-instruccion?pid=%d&pc=%d", pid, pc)
-
-	resp, err := http.Get(url)
+	resp, err := http.Get(fmt.Sprintf("http://memoria:8080/leer-instruccion?pid=%d&pc=%d", pid, pc))
 	if err != nil {
 		Logger.Error("error al hacer GET a memoria: %w", err)
 		return "", fmt.Errorf("error al hacer GET a memoria: %w", err)
@@ -162,6 +160,9 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		pcb.PC++
 
 	case "WRITE":
+		//seba me manda a qué endpoint escribo
+		//url:=
+
 		if len(inst.Args) < 2 {
 			Logger.Error("WRITE mal formada")
 			return
@@ -235,7 +236,9 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		Logger.Info("PID %d salta a la instrucción %d", pcb.PID, nuevoPC)
 		pcb.PC = nuevoPC
+
 	case "IO":
+
 		if len(inst.Args) < 1 {
 			Logger.Error("IO mal formada")
 			return
@@ -262,8 +265,69 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		// ❗ No se avanza el PC: el proceso se bloquea
 		return
+
 	case "INIT_PROC":
-	case "DUMP_MEMORY", "EXIT":
+		if len(inst.Args) < 2 {
+			Logger.Error("INIT_PROC mal formada")
+			return
+		}
+
+		archivo := inst.Args[0]
+		tamanio, err := strconv.Atoi(inst.Args[1])
+		if err != nil {
+			Logger.Error("Error al parsear tamaño en INIT_PROC: %v", err)
+			return
+		}
+
+		Logger.Info("PID %d solicita INIT_PROC: archivo=%s, tamaño=%d", pcb.PID, archivo, tamanio)
+
+		payload := map[string]interface{}{
+			"pid_padre": pcb.PID,
+			"archivo":   archivo,
+			"tamanio":   tamanio,
+		}
+
+		err = hacerSyscall("init_proc", payload)
+		if err != nil {
+			Logger.Error("Error al enviar INIT_PROC al Kernel: %v", err)
+			return
+		}
+
+		pcb.PC++
+
+	case "DUMP_MEMORY":
+		Logger.Info("PID %d ejecuta DUMP_MEMORY", pcb.PID)
+
+		payload := map[string]interface{}{
+			"pid": pcb.PID,
+		}
+
+		err := hacerSyscall("dump_memory", payload)
+		if err != nil {
+			Logger.Error("Error al enviar DUMP_MEMORY al Kernel: %v", err)
+			return
+		}
+
+		pcb.PC++
+
+	case "EXIT":
+		Logger.Info("PID %d ejecuta EXIT", pcb.PID)
+
+		payload := map[string]interface{}{
+			"pid": pcb.PID,
+		}
+
+		err := hacerSyscall("exit", payload)
+		if err != nil {
+			Logger.Error("Error al enviar EXIT al Kernel: %v", err)
+			return
+		}
+
+		// No incrementamos el PC porque el proceso termina
+		Logger.Info("PID %d finalizado correctamente", pcb.PID)
+
+		proceso.TERMINADO = true
+		return // salís del ciclo de ejecución (si estás en un loop)
 
 	default:
 		Logger.Error("Instrucción desconocida", "error", errors.New("Instrucción desconocida"))
@@ -384,22 +448,41 @@ func InitLogger(nombreArchivo string) {
 	Logger = slog.New(handler)
 }
 
-func handleExecute(w http.ResponseWriter, r *http.Request) {
-	slog.Info("CPU: ejecutando instrucción", "metodo", r.Method, "path", r.URL.Path)
-	w.Write([]byte("CPU: ejecutando instrucción..."))
+var proceso = Proceso{
+	PID: 0,
+	PC:  0,
 }
 
 func handleDispatch(w http.ResponseWriter, r *http.Request) {
-	var proceso Proceso
+
 	if err := json.NewDecoder(r.Body).Decode(&proceso); err != nil {
 		slog.Error("Error al recibir proceso", "error", err)
 		http.Error(w, "Error en formato de proceso", http.StatusBadRequest)
 		return
 	}
+	Logger.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
 	slog.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
+
+	proceso.TERMINADO = false
+	go cicloDeInstruccion()
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Proceso recibido OK"))
+
+}
+
+var mmu = new(MMU)
+
+func cicloDeInstruccion() {
+	for {
+		instruccion, _ := fetch(proceso.PID, proceso.PC)
+		instDecod, _ := decode(instruccion)
+		execute(instDecod, &proceso, mmu)
+		if proceso.TERMINADO {
+			Logger.Info("Proceso %d terminado", proceso.PID)
+			return
+		}
+	}
 }
 
 func handleInterrupt(w http.ResponseWriter, r *http.Request) {
