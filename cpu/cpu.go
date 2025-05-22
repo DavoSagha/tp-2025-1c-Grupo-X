@@ -239,12 +239,17 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	case "IO":
 
-		if len(inst.Args) < 1 {
-			Logger.Error("IO mal formada")
+		if len(inst.Args) < 2 {
+			Logger.Error("IO mal formada, se espera nombre y tiempo.")
 			return
 		}
 
-		duracion, err := strconv.Atoi(inst.Args[0])
+		nombreArchivo, errs := strconv.Atoi(inst.Args[0])
+		if errs != nil {
+			Logger.Error("IO: nombre inválido")
+			return
+		}
+		duracion, err := strconv.Atoi(inst.Args[1])
 		if err != nil {
 			Logger.Error("IO: duración inválida")
 			return
@@ -253,8 +258,8 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		Logger.Info("PID %d solicita operación de IO por %d ms", pcb.PID, duracion)
 
 		payload := map[string]any{
-			"pid":      pcb.PID,
-			"duracion": duracion,
+			"pid":    pcb.PID,
+			"params": []any{pcb.PC, nombreArchivo, duracion},
 		}
 
 		err = hacerSyscall("io", payload)
@@ -283,8 +288,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		payload := map[string]interface{}{
 			"pid_padre": pcb.PID,
-			"archivo":   archivo,
-			"tamanio":   tamanio,
+			"params":    []any{pcb.PC, archivo, tamanio},
 		}
 
 		err = hacerSyscall("init_proc", payload)
@@ -299,7 +303,8 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		Logger.Info("PID %d ejecuta DUMP_MEMORY", pcb.PID)
 
 		payload := map[string]interface{}{
-			"pid": pcb.PID,
+			"pid":    pcb.PID,
+			"params": []any{pcb.PC},
 		}
 
 		err := hacerSyscall("dump_memory", payload)
