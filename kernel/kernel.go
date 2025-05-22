@@ -263,7 +263,6 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		crearProcesoYEncolar(syscall.PID, nombreArchivo, tamanio) //falta terminar de definir el flujo que va a tener, como cambiar en handlerCreateProcess y demás.
 
 	case "DUMP_MEMORY":
-		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		realizarDump(syscall.PID)
 
 	case "EXIT":
@@ -363,6 +362,8 @@ func realizarDump(pid int) {
 	colaBlocked.Dequeue()
 	processes[pid].CambiarEstado("READY")
 	colaReady.Enqueue(processes[pid])
+	siguiente := colaReady.Dequeue()
+	ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 }
 
 func createProcess(filename string, size int) *PCB {
