@@ -1,0 +1,5 @@
+NOOP
+INIT_PROC proceso_hijo.txt 3
+NOOP
+IO impresora 2
+EXIT
