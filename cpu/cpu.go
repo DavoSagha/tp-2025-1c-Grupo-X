@@ -111,8 +111,7 @@ func main() {
 /*FUNCIONES CICLO DE ISNTRUCCION*/
 
 func fetch(pid int, pc int) (string, error) {
-	//CAMBIAR A LA DIRECCION DEL ENDPOINT DE MEMORIA DE SEBAS
-	resp, err := http.Get(fmt.Sprintf("http://memoria:8080/leer-instruccion?pid=%d&pc=%d", pid, pc))
+	resp, err := http.Get(fmt.Sprintf("http://localhost:8001/instruccion?pid=%d&indice=%d", pid, pc))
 	if err != nil {
 		Logger.Error("error al hacer GET a memoria: %w", err)
 		return "", fmt.Errorf("error al hacer GET a memoria: %w", err)
