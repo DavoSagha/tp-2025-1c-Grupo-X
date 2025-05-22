@@ -276,7 +276,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			"params": []any{pcb.PC, nombreArchivo, duracion},
 		}
 
-		err = hacerSyscall("io", payload)
+		err = hacerSyscall("IO", payload)
 		if err != nil {
 			Logger.Error("Fallo en syscall IO: %v", err)
 			return
@@ -323,7 +323,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			"params": []any{pcb.PC},
 		}
 
-		err := hacerSyscall("dump_memory", payload)
+		err := hacerSyscall("DUMP_MEMORY", payload)
 		if err != nil {
 			Logger.Error("Error al enviar DUMP_MEMORY al Kernel: %v", err)
 			return
@@ -338,7 +338,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			"pid": pcb.PID,
 		}
 
-		err := hacerSyscall("exit", payload)
+		err := hacerSyscall("EXIT", payload)
 		if err != nil {
 			Logger.Error("Error al enviar EXIT al Kernel: %v", err)
 			return
@@ -358,7 +358,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 /*SYSCALL GENERAL*/
 func hacerSyscall(endpoint string, payload any) error {
 	data, _ := json.Marshal(payload)
-	url := "http://127.0.0.1:8002/syscall/"+endpoint
+	url := "http://127.0.0.1:8002/syscall/" + endpoint
 	slog.Info("Enviando syscall", "URL", url)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(data)) //Agregar Valores del Config
 	if err != nil {
@@ -505,15 +505,15 @@ func cicloDeInstruccion() {
 			return
 		}
 		slog.Info("Instrucción obtenida", "PC", proceso.PC, "instruccion", instruccion)
-	
+
 		instDecod, err := decode(instruccion)
 		if err != nil {
 			slog.Error("Falló el decode de la instrucción", "error", err)
 			return
 		}
-	
+
 		execute(instDecod, &proceso, mmu)
-	
+
 		if proceso.TERMINADO {
 			slog.Info("Proceso %d terminado", proceso.PID)
 			return
