@@ -226,6 +226,14 @@ func main() {
 
 	dispositivosIO = map[string]*DispositivoIO{}
 
+	//fmt.Scanln()
+
+	if consultarMemoria(initialPCB) {
+		initialPCB.CambiarEstado("READY")
+		colaReady.Enqueue(initialPCB)
+		ejecutarProceso(initialPCB.PID, initialPCB.ProgramCounter)
+	}
+
 	// Iniciamos el servidor
 	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
 	err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
@@ -235,21 +243,14 @@ func main() {
 
 	slog.Info("Servidor de Kernel iniciado", "puerto", strconv.Itoa(configKer.Port_kernel))
 
-	fmt.Scanln()
-
-	if consultarMemoria(initialPCB) {
-		initialPCB.CambiarEstado("READY")
-		colaReady.Enqueue(initialPCB)
-		ejecutarProceso(initialPCB.PID, initialPCB.ProgramCounter)
-	}
-
 }
 
 func handleSyscall(w http.ResponseWriter, r *http.Request) {
 
 	// Extraer nombre de syscall desde el path
-	syscallName := strings.TrimPrefix(r.URL.Path, "/syscall ")
+	syscallName := strings.TrimPrefix(r.URL.Path, "/syscall/")
 
+	slog.Info("Syscall recibida", "syscall", syscallName)
 	// Parsear el body
 	var syscall Syscall
 	if err := json.NewDecoder(r.Body).Decode(&syscall); err != nil {
@@ -300,6 +301,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			manejarIO(syscall.PID, nombreDispositivo, t)
 		}
 	case "INIT_PROC":
+		slog.Info("Syscall INIT_PROC recibida")
 		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		if len(syscall.Params) < 3 {
 			slog.Info("Faltan parámetros para INIT_PROC, se esperan [PC,nombreArchivo, tamanio]")
@@ -368,7 +370,8 @@ func manejarIO(pid int, nombreIO string, tiempo int) {
 
 func ejecutarProceso(pid int, pc int) {
 
-	slog.Info("## (%d) - Dispatch hacia CPU con PC: %d", pid, pc)
+	fmt.Println("Dispatch hacia CPU del proceso", "PID", pid)
+	slog.Info("## (%d) - Dispatch hacia CPU", "PID", pid, "PC", pc)
 
 	url := fmt.Sprintf("http://%s:%d/dispatch", configKer.Ip_cpu, configKer.Port_cpu)
 
@@ -392,7 +395,7 @@ func ejecutarProceso(pid int, pc int) {
 		return
 	}
 
-	slog.Info("PID %d - Enviado correctamente a CPU", pid)
+	slog.Info("PID %d - Enviado correctamente a CPU", "PID", pid)
 
 }
 
@@ -513,7 +516,8 @@ func (q *PCBQueue) Length() int {
 
 func consultarMemoria(pcb *PCB) bool {
 
-	data, err := os.ReadFile(pcb.Filename)
+	ruta := "../utils/pseudocodigos/" + pcb.Filename
+	data, err := os.ReadFile(ruta)
 	if err != nil {
 		slog.Error("Error leyendo pseudocódigo", "err", err)
 		return false
@@ -540,19 +544,20 @@ func consultarMemoria(pcb *PCB) bool {
 	slog.Info("## Realizamos handshake con Memoria")
 	url := fmt.Sprintf("http://%s:%d/cargar_proceso", configKer.Ip_memory, configKer.Port_memory)
 	resp, err := http.Post(url, "application/json", body)
+	fmt.Println("Enviando proceso a Memoria:", pcb.PID)
 	if err != nil {
-		slog.Info("## Error al hacer handshake con Memoria")
+		slog.Info("## Error al hacer handshake con Memoria", "error", err)
 		os.Exit(1)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusOK {
-		fmt.Println("Proceso inicializado correctamente en Memoria")
-		return true
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		fmt.Printf("Fallo al inicializar. Código: %d\n", resp.StatusCode)
+		return false
 	}
-
-	fmt.Printf("Fallo al inicializar. Código: %d\n", resp.StatusCode)
-	return false
+	
+	fmt.Println("Proceso inicializado correctamente en Memoria")
+	return true
 
 }
 
@@ -575,7 +580,7 @@ func finalizarProceso(pcb *PCB) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		pcb.CambiarEstado("EXIT")
 		colaExit.Enqueue(pcb)
 		slog.Info("Proceso finalizado",

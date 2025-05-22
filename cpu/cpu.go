@@ -125,11 +125,26 @@ func fetch(pid int, pc int) (string, error) {
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		Logger.Error("error leyendo cuerpo de respuesta: %w", err)
+		Logger.Error("Error leyendo cuerpo de respuesta", "error", err)
 		return "", fmt.Errorf("error leyendo cuerpo de respuesta: %w", err)
 	}
 
-	return string(body), nil
+	var instruccionJSON struct {
+		Instruccion string `json:"instruccion"`
+	}
+
+	err = json.Unmarshal(body, &instruccionJSON)
+	if err != nil {
+		Logger.Error("Error al parsear JSON de instrucción", "error", err)
+		return "", err
+	}
+
+	if instruccionJSON.Instruccion == "" {
+		Logger.Error("Instrucción vacía obtenida de Memoria")
+		return "", fmt.Errorf("instrucción vacía")
+	}
+
+	return instruccionJSON.Instruccion, nil
 }
 
 func decode(instruccion string) (*InstruccionDecodificada, error) {
@@ -272,28 +287,30 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	case "INIT_PROC":
 		if len(inst.Args) < 2 {
-			Logger.Error("INIT_PROC mal formada")
+			slog.Error("INIT_PROC mal formada")
 			return
 		}
 
 		archivo := inst.Args[0]
 		tamanio, err := strconv.Atoi(inst.Args[1])
 		if err != nil {
-			Logger.Error("Error al parsear tamaño en INIT_PROC: %v", err)
+			slog.Error("Error al parsear tamaño en INIT_PROC: %v", err)
 			return
 		}
 
-		Logger.Info("PID %d solicita INIT_PROC: archivo=%s, tamaño=%d", pcb.PID, archivo, tamanio)
+		slog.Info("PID %d solicita INIT_PROC: archivo=%s, tamaño=%d", pcb.PID, archivo, tamanio)
 
 		payload := map[string]interface{}{
 			"pid_padre": pcb.PID,
 			"params":    []any{pcb.PC, archivo, tamanio},
 		}
 
-		err = hacerSyscall("init_proc", payload)
+		err = hacerSyscall("INIT_PROC", payload)
 		if err != nil {
-			Logger.Error("Error al enviar INIT_PROC al Kernel: %v", err)
+			slog.Error("Error al enviar INIT_PROC al Kernel", "Error", err)
 			return
+		} else {
+			slog.Info("INIT_PROC syscall enviada correctamente")
 		}
 
 		pcb.PC++
@@ -341,7 +358,9 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 /*SYSCALL GENERAL*/
 func hacerSyscall(endpoint string, payload any) error {
 	data, _ := json.Marshal(payload)
-	resp, err := http.Post("http://kernel/syscall "+endpoint, "application/json", bytes.NewBuffer(data))
+	url := "http://127.0.0.1:8002/syscall/"+endpoint
+	slog.Info("Enviando syscall", "URL", url)
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(data)) //Agregar Valores del Config
 	if err != nil {
 		return err
 	}
@@ -478,12 +497,25 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 var mmu = new(MMU)
 
 func cicloDeInstruccion() {
+	slog.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
 	for {
-		instruccion, _ := fetch(proceso.PID, proceso.PC)
-		instDecod, _ := decode(instruccion)
+		instruccion, err := fetch(proceso.PID, proceso.PC)
+		if err != nil {
+			slog.Error("Fetch falló", "error", err)
+			return
+		}
+		slog.Info("Instrucción obtenida", "PC", proceso.PC, "instruccion", instruccion)
+	
+		instDecod, err := decode(instruccion)
+		if err != nil {
+			slog.Error("Falló el decode de la instrucción", "error", err)
+			return
+		}
+	
 		execute(instDecod, &proceso, mmu)
+	
 		if proceso.TERMINADO {
-			Logger.Info("Proceso %d terminado", proceso.PID)
+			slog.Info("Proceso %d terminado", proceso.PID)
 			return
 		}
 	}

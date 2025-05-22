@@ -21,7 +21,8 @@ var procesos = make(map[int]Proceso)
 
 // Carga un archivo de pseudocódigo y lo guarda en procesos
 func cargarArchivo(pid int, filename string) {
-	data, err := os.ReadFile(filename)
+	ruta := "../utils/pseudocodigos/" + filename
+	data, err := os.ReadFile(ruta)
 	if err != nil {
 		log.Fatalf("Error leyendo archivo %s: %v", filename, err)
 	}
