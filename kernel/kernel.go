@@ -259,13 +259,13 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 
 	switch syscallName {
 	case "IO":
-		if len(syscall.Params) < 2 {
-			slog.Info("Faltan parámetros para IO, se esperan [nombreDispositivo, tiempo]")
+		if len(syscall.Params) < 3 {
+			slog.Error("Faltan parametros para IO, se esperan [PC,nombreDispositivo, tiempo]")
 			return
 		}
-		nombreDispositivo := strings.TrimSpace(syscall.Params[0])
+		nombreDispositivo := strings.TrimSpace(syscall.Params[1])
 		if nombreDispositivo == "" {
-			slog.Error("PID %d - Nombre de dispositivo vacío", syscall.PID)
+			slog.Error("PID %d - Nombre de dispositivo vacio", syscall.PID)
 			finalizarProceso(processes[syscall.PID])
 			return
 		}
@@ -276,13 +276,19 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		t, err := strconv.Atoi(syscall.Params[1])
+		t, err := strconv.Atoi(syscall.Params[2])
 		if err != nil || t <= 0 {
-			slog.Error("PID %d - Tiempo inválido para IO: %s", syscall.PID, syscall.Params[1])
+			slog.Error("PID %d - Tiempo invalido para IO: %s", syscall.PID, syscall.Params[2])
 			finalizarProceso(processes[syscall.PID])
 			return
 		}
 		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
+		pc, err := strconv.Atoi(syscall.Params[0])
+		if err != nil {
+			slog.Error("PC Invalido: %s", syscall.Params[0])
+			return
+		}
+		processes[syscall.PID].ProgramCounter = pc //Actualizo ProgramCounter
 
 		processes[syscall.PID].CambiarEstado("BLOCKED")
 		if colaBloqueadosIO[nombreDispositivo] == nil {
@@ -295,25 +301,36 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		}
 	case "INIT_PROC":
 		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
-		if len(syscall.Params) < 2 {
-			slog.Info("Faltan parámetros para INIT_PROC, se esperan [nombreArchivo, tamanio]")
+		if len(syscall.Params) < 3 {
+			slog.Info("Faltan parámetros para INIT_PROC, se esperan [PC,nombreArchivo, tamanio]")
 			return
 		}
-		nombreArchivo := strings.TrimSpace(syscall.Params[0])
+		nombreArchivo := strings.TrimSpace(syscall.Params[1])
 		if nombreArchivo == "" {
-			slog.Error("Nombre de archivo vacío")
+			slog.Error("Nombre de archivo vacio")
 			return
 		}
 
-		tamanio, err := strconv.Atoi(syscall.Params[1])
+		tamanio, err := strconv.Atoi(syscall.Params[2])
 		if err != nil || tamanio <= 0 {
-			slog.Error("Tamaño inválido: %s", syscall.Params[1])
+			slog.Error("Tamanioo invalido: %s", syscall.Params[2])
 			return
 		}
-		crearProcesoYEncolar(syscall.PID, nombreArchivo, tamanio) //falta terminar de definir el flujo que va a tener, como cambiar en handlerCreateProcess y demás.
+		crearProcesoYEncolar(syscall.PID, nombreArchivo, tamanio)
+		pc, err := strconv.Atoi(syscall.Params[0])
+		if err != nil {
+			slog.Error("PC Invalido: %s", syscall.Params[0])
+			return
+		}
+		ejecutarProceso(syscall.PID, pc)
 
 	case "DUMP_MEMORY":
-		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
+		pc, err := strconv.Atoi(syscall.Params[0])
+		if err != nil {
+			slog.Error("PC Invalido: %s", syscall.Params[0])
+			return
+		}
+		processes[syscall.PID].ProgramCounter = pc //Actualizo ProgramCounter
 		realizarDump(syscall.PID)
 
 	case "EXIT":
@@ -439,6 +456,8 @@ func realizarDump(pid int) {
 	colaBlocked.Dequeue()
 	processes[pid].CambiarEstado("READY")
 	colaReady.Enqueue(processes[pid])
+	siguiente := colaReady.Dequeue()
+	ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 }
 
 func createProcess(filename string, size int) *PCB {
