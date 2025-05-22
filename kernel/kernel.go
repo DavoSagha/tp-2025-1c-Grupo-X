@@ -210,7 +210,7 @@ func main() {
 	http.HandleFunc("/schedule", handleSchedule)
 
 	// Manejar handshake de IO
-	http.HandleFunc("/io", handleIO)
+	http.HandleFunc("/handlePeticion", handleIO)
 
 	//Leemos argumentos iniciales
 	initialFilename := os.Args[1]
