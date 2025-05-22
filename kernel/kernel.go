@@ -72,7 +72,7 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 	_, ok := dispositivosIO[data.Name]
 	// Si todavia no tenemos dispositivo con este nombre
 	if !ok {
-		dispositivosIO[data.Name] = DispositivoIO{
+		dispositivosIO[data.Name] = &DispositivoIO{
 			Name:  data.Name,
 			Ip:    data.Ip_io,
 			Port:  data.Port_io,
@@ -84,6 +84,48 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+type IoReq struct {
+	PID  int
+	time int
+}
+
+type IoReqQueue struct {
+	items []*IoReq
+}
+
+func (q *IoReqQueue) Enqueue(ioReq *IoReq) {
+	q.items = append(q.items, ioReq)
+}
+
+func (q *IoReqQueue) Dequeue() *IoReq {
+	if len(q.items) == 0 {
+		return nil
+	}
+	first := q.items[0]
+	q.items = q.items[1:]
+	return first
+}
+
+func (q *IoReqQueue) Peek() *IoReq {
+	if len(q.items) == 0 {
+		return nil
+	}
+	return q.items[0]
+}
+
+func (q *IoReqQueue) IsEmpty() bool {
+	return len(q.items) == 0
+}
+
+func (q *IoReqQueue) Length() int {
+	return len(q.items)
+}
+
+// Crea una nueva cola de peticiones de IO
+func NewIoqueue() *IoReqQueue {
+	return &IoReqQueue{items: []*IoReq{}}
 }
 
 type PCBQueue struct {
@@ -132,8 +174,8 @@ func LoadConfig(path string) (Config, error) {
 }
 
 // VARIABLES GLOBALES
-var colasBloqueadosIO map[string][]int
-var dispositivosIO map[string]DispositivoIO // Alli se guardan todos los dispositivos IO
+var colaBloqueadosIO map[string]*IoReqQueue
+var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
 var configKer Config
 var processes []*PCB
 var nextPID = 1
@@ -182,7 +224,7 @@ func main() {
 	initialPCB := createProcess(initialFilename, initialSize)
 	slog.Info("Creando proceso inicial", "PCB Inicial", initialPCB)
 
-	dispositivosIO = map[string]DispositivoIO{}
+	dispositivosIO = map[string]*DispositivoIO{}
 
 	// Iniciamos el servidor
 	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
@@ -240,9 +282,17 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			finalizarProceso(processes[syscall.PID])
 			return
 		}
-		colaExec.Dequeue()                           //Ver de cambiar cuando se trabaje con varios CPU
-		manejarIO(syscall.PID, nombreDispositivo, t) //dejo pendiente de desarrollo manejarIO
+		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 
+		processes[syscall.PID].CambiarEstado("BLOCKED")
+		if colaBloqueadosIO[nombreDispositivo] == nil {
+			colaBloqueadosIO[nombreDispositivo] = NewIoqueue()
+		}
+		colaBloqueadosIO[nombreDispositivo].Enqueue(&IoReq{PID: syscall.PID, time: t})
+
+		if dispositivosIO[nombreDispositivo].State == "DISPONIBLE" {
+			manejarIO(syscall.PID, nombreDispositivo, t)
+		}
 	case "INIT_PROC":
 		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		if len(syscall.Params) < 2 {
@@ -273,18 +323,30 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
+	processes[pid].CambiarEstado("READY")
+	colaBloqueadosIO[nombreIO].Dequeue()
+	if !colaBloqueadosIO[nombreIO].IsEmpty() {
+		manejarIO(colaBloqueadosIO[nombreIO].Peek().PID, nombreIO, colaBloqueadosIO[nombreIO].Peek().time)
+	}
+	resp.Body.Close()
+}
+
 func manejarIO(pid int, nombreIO string, tiempo int) {
+	dispositivosIO[nombreIO].State = "OCUPADO"
 	ip := dispositivosIO[nombreIO].Ip
 	puerto := dispositivosIO[nombreIO].Port
 	jsonReq, err := json.Marshal(map[string]interface{}{"time": tiempo, "pid": pid})
 	if err != nil {
 		slog.Error("PID %d - Error al serializar JSON para IO: %v", pid, err)
+		return
 	}
 	resp, err := http.Post(ip+":"+strconv.Itoa(puerto)+"/io", "application/json; charset=utf-8", bytes.NewBuffer(jsonReq))
 	if err != nil {
 		slog.Error("PID %d - Error al hacer POST to IO: %v", pid, err)
+		return
 	}
-
+	defer manejarRespuestaDeIo(pid, nombreIO, resp)
 }
 
 func ejecutarProceso(pid int, pc int) {
