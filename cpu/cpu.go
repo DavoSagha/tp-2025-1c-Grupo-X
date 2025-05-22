@@ -342,7 +342,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 /*SYSCALL GENERAL*/
 func hacerSyscall(endpoint string, payload any) error {
 	data, _ := json.Marshal(payload)
-	resp, err := http.Post("http://kernel/"+endpoint, "application/json", bytes.NewBuffer(data))
+	resp, err := http.Post("http://kernel/syscall "+endpoint, "application/json", bytes.NewBuffer(data))
 	if err != nil {
 		return err
 	}
