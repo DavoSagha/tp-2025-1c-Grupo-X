@@ -1,28 +1,495 @@
-// cpu.go
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
+	"time"
 )
 
+/*ENTRADA FETCH*/
+type Proceso struct {
+	PID       int `json:"pid"`
+	PC        int `json:"pc"`
+	TERMINADO bool
+}
+
+/*SALIDA DECODE*/
+type InstruccionDecodificada struct {
+	Tipo string
+	Args []string
+}
+
+/*DIR LOGICA*/
+type DireccionLogica struct {
+	Pagina uint32
+	Offset uint32
+}
+
+/*TLB*/
+type EntradaTLB struct {
+	PID    int    // Proceso que hizo la traducción
+	Pagina uint32 // Página lógica
+	Marco  uint32 // ¡Este es el marco físico!
+}
+
+type TLB struct {
+	Entradas    []EntradaTLB
+	MaxEntradas int
+}
+
+type MMU struct {
+	TLB       *TLB
+	TamPagina uint32
+}
+
+/*ARCHIVO CONFIG*/
+type Config struct {
+	PortCPU          int    `json:"port_cpu"`
+	IPCPU            string `json:"ip_cpu"`
+	IPMemory         string `json:"ip_memory"`
+	PortMemory       int    `json:"port_memory"`
+	IPKernel         string `json:"ip_kernel"`
+	PortKernel       int    `json:"port_kernel"`
+	TLBEntries       int    `json:"tlb_entries"`
+	TLBReplacement   string `json:"tlb_replacement"`
+	CacheEntries     int    `json:"cache_entries"`
+	CacheReplacement string `json:"cache_replacement"`
+	CacheDelay       int    `json:"cache_delay"`
+	LogLevel         string `json:"log_level"`
+	CicloCpuMs       int    `json:"ciclo_cpu_ms"`
+}
+
+/*F para cargar a una variable los datos de config.json*/
+func cargarConfig(path string) (Config, error) {
+	var configL Config
+
+	file, err := os.ReadFile(path)
+
+	if err != nil {
+		return configL, err
+	}
+
+	err = json.Unmarshal(file, &configL)
+	if err != nil {
+		return configL, err
+	}
+
+	return configL, nil
+}
+
+/*CARGAR ARCHIVO DE CONFIGURACIÓN*/
+var configM Config
+
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
 
-	http.HandleFunc("/execute", handleExecute)
+	/*CREAR ARCHIVO DE LOGS*/
+	InitLogger("cpu.log")
 
-	slog.Info("Servidor de CPU iniciado", "puerto", 8003)
+	//configM, errC := cargarConfig("config.json")
+	//if errC != nil {
+	//	Logger.Error("El archivo de configuración no fue cargado correctamente.")
+	//}
+
+	http.HandleFunc("/dispatch", handleDispatch)   //localhost:123.99.900:8080/dispatch
+	http.HandleFunc("/interrupt", handleInterrupt) //localhost:123.99.900:8080/interrupt
+
+	Logger.Info("Servidor de CPU iniciado", "puerto", 8003)
 	err := http.ListenAndServe(":8003", nil)
 	if err != nil {
-		slog.Error("Error al iniciar el servidor de CPU", "error", err)
+		Logger.Error("Error al iniciar el servidor de CPU", "error", err)
 	}
 }
 
-func handleExecute(w http.ResponseWriter, r *http.Request) {
-	slog.Info("CPU: ejecutando instrucción", "metodo", r.Method, "path", r.URL.Path)
-	w.Write([]byte("CPU: ejecutando instrucción..."))
+/*FUNCIONES CICLO DE ISNTRUCCION*/
+
+func fetch(pid int, pc int) (string, error) {
+	resp, err := http.Get(fmt.Sprintf("http://localhost:8001/instruccion?pid=%d&indice=%d", pid, pc))
+	if err != nil {
+		Logger.Error("error al hacer GET a memoria: %w", err)
+		return "", fmt.Errorf("error al hacer GET a memoria: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		Logger.Error("memoria devolvió status: %d", resp.StatusCode)
+		return "", fmt.Errorf("memoria devolvió status: %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		Logger.Error("error leyendo cuerpo de respuesta: %w", err)
+		return "", fmt.Errorf("error leyendo cuerpo de respuesta: %w", err)
+	}
+
+	return string(body), nil
 }
 
+func decode(instruccion string) (*InstruccionDecodificada, error) {
+	partes := strings.Fields(instruccion)
+	if len(partes) == 0 {
+		Logger.Error("instrucción vacía", "error", errors.New("instrucción vacía"))
+		return nil, errors.New("instrucción vacía")
+	}
 
+	Logger.Info("Instrucción decodificada con éxito")
+	return &InstruccionDecodificada{
+		Tipo: partes[0],
+		Args: partes[1:],
+	}, nil
+}
+
+func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
+
+	switch inst.Tipo {
+	case "NOOP":
+		Logger.Info("Ejecutando instrucción NOOP para PID %d", pcb.PID)
+
+		// Esperamos un ciclo. Idealmente parametrizado, acá lo hacemos simbólicamente:
+		time.Sleep(time.Millisecond * time.Duration(configM.CicloCpuMs)) // simulamos 1 ciclo = 100ms (configurable)
+
+		// Avanzamos al siguiente paso en el código del proceso
+		pcb.PC++
+
+	case "WRITE":
+		//seba me manda a qué endpoint escribo
+		//url:=
+
+		if len(inst.Args) < 2 {
+			Logger.Error("WRITE mal formada")
+			return
+		}
+
+		// Parseo de la dirección lógica
+		dirLogica, err := strconv.ParseUint(inst.Args[0], 10, 32)
+		if err != nil {
+			Logger.Error("WRITE: dirección inválida")
+			return
+		}
+
+		dato := inst.Args[1]
+
+		// Traducción a dirección física
+		dirFisica, err := mmu.Traducir(pcb.PID, uint32(dirLogica))
+		if err != nil {
+			Logger.Error("Fallo en traducción de WRITE: %v", err)
+			return
+		}
+
+		Logger.Info("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica)
+
+		// Enviar a Memoria (si ya tenés cliente armado)
+		/*err = memoria.Write(dirFisica, dato)
+		if err != nil {
+			Logger.Error("Fallo en escritura real: %v", err)
+			return
+		}*/
+
+		pcb.PC++
+
+	case "READ":
+		if len(inst.Args) < 2 {
+			Logger.Error("READ mal formada")
+			return
+		}
+		dirLogica, err := strconv.ParseUint(inst.Args[0], 10, 32)
+		if err != nil {
+			Logger.Error("READ: dirección inválida")
+			return
+		}
+		tamanio, _ := strconv.ParseUint(inst.Args[1], 10, 32)
+		dirFisica, err := mmu.Traducir(pcb.PID, uint32(dirLogica))
+		if err != nil {
+			Logger.Error("Fallo en traducción de READ: %v", err)
+			return
+		}
+		Logger.Info("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica)
+		pcb.PC++
+
+		/* //Para que la CPU realmente obtenga los datos, agregás esto. Pero deberia tener MemoriaClient.
+		data, err := memoria.Read(dirFisica, uint32(tamanio))
+		if err != nil {
+		Logger.Error("Fallo en lectura real: %v", err)
+		return
+		}
+		Logger.Info("Datos leídos por PID %d: %v", pcb.PID, data)
+		*/
+	case "GOTO":
+		if len(inst.Args) < 1 {
+			Logger.Error("GOTO mal formado")
+			return
+		}
+
+		nuevoPC, err := strconv.Atoi(inst.Args[0])
+		if err != nil {
+			Logger.Error("GOTO: valor de PC inválido")
+			return
+		}
+
+		Logger.Info("PID %d salta a la instrucción %d", pcb.PID, nuevoPC)
+		pcb.PC = nuevoPC
+
+	case "IO":
+
+		if len(inst.Args) < 2 {
+			Logger.Error("IO mal formada, se espera nombre y tiempo.")
+			return
+		}
+
+		nombreArchivo, errs := strconv.Atoi(inst.Args[0])
+		if errs != nil {
+			Logger.Error("IO: nombre inválido")
+			return
+		}
+		duracion, err := strconv.Atoi(inst.Args[1])
+		if err != nil {
+			Logger.Error("IO: duración inválida")
+			return
+		}
+
+		Logger.Info("PID %d solicita operación de IO por %d ms", pcb.PID, duracion)
+
+		payload := map[string]any{
+			"pid":    pcb.PID,
+			"params": []any{pcb.PC, nombreArchivo, duracion},
+		}
+
+		err = hacerSyscall("io", payload)
+		if err != nil {
+			Logger.Error("Fallo en syscall IO: %v", err)
+			return
+		}
+
+		// ❗ No se avanza el PC: el proceso se bloquea
+		return
+
+	case "INIT_PROC":
+		if len(inst.Args) < 2 {
+			Logger.Error("INIT_PROC mal formada")
+			return
+		}
+
+		archivo := inst.Args[0]
+		tamanio, err := strconv.Atoi(inst.Args[1])
+		if err != nil {
+			Logger.Error("Error al parsear tamaño en INIT_PROC: %v", err)
+			return
+		}
+
+		Logger.Info("PID %d solicita INIT_PROC: archivo=%s, tamaño=%d", pcb.PID, archivo, tamanio)
+
+		payload := map[string]interface{}{
+			"pid_padre": pcb.PID,
+			"params":    []any{pcb.PC, archivo, tamanio},
+		}
+
+		err = hacerSyscall("init_proc", payload)
+		if err != nil {
+			Logger.Error("Error al enviar INIT_PROC al Kernel: %v", err)
+			return
+		}
+
+		pcb.PC++
+
+	case "DUMP_MEMORY":
+		Logger.Info("PID %d ejecuta DUMP_MEMORY", pcb.PID)
+
+		payload := map[string]interface{}{
+			"pid":    pcb.PID,
+			"params": []any{pcb.PC},
+		}
+
+		err := hacerSyscall("dump_memory", payload)
+		if err != nil {
+			Logger.Error("Error al enviar DUMP_MEMORY al Kernel: %v", err)
+			return
+		}
+
+		pcb.PC++
+
+	case "EXIT":
+		Logger.Info("PID %d ejecuta EXIT", pcb.PID)
+
+		payload := map[string]interface{}{
+			"pid": pcb.PID,
+		}
+
+		err := hacerSyscall("exit", payload)
+		if err != nil {
+			Logger.Error("Error al enviar EXIT al Kernel: %v", err)
+			return
+		}
+
+		// No incrementamos el PC porque el proceso termina
+		Logger.Info("PID %d finalizado correctamente", pcb.PID)
+
+		proceso.TERMINADO = true
+		return // salís del ciclo de ejecución (si estás en un loop)
+
+	default:
+		Logger.Error("Instrucción desconocida", "error", errors.New("Instrucción desconocida"))
+	}
+}
+
+/*SYSCALL GENERAL*/
+func hacerSyscall(endpoint string, payload any) error {
+	data, _ := json.Marshal(payload)
+	resp, err := http.Post("http://kernel/syscall "+endpoint, "application/json", bytes.NewBuffer(data))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Kernel respondió con error: %s", resp.Status)
+	}
+	return nil
+}
+
+/*MMU, TRADUCCIÓN DIR LOGICA/FISICA*/
+func ParseDireccionLogica(dir uint32, tamPagina uint32) DireccionLogica {
+	return DireccionLogica{
+		Pagina: dir / tamPagina,
+		Offset: dir % tamPagina,
+	}
+}
+func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error) {
+	parsed := ParseDireccionLogica(dirLogica, mmu.TamPagina)
+
+	// 1. Buscar en TLB
+	if marco, ok := mmu.TLB.Buscar(pid, parsed.Pagina); ok {
+		return marco*mmu.TamPagina + parsed.Offset, nil
+	}
+
+	// 2. Pedir a Memoria el marco para esa página
+	marco, err := mmu.ConsultarPaginaEnMemoria(pid, parsed.Pagina)
+	if err != nil {
+		return 0, err // puede ser page fault
+	}
+
+	// 3. Guardar en TLB
+	mmu.TLB.Agregar(pid, parsed.Pagina, marco)
+
+	// 4. Calcular dirección física
+	return marco*mmu.TamPagina + parsed.Offset, nil
+}
+
+/*FUNCIONES TLB*/
+func (tlb *TLB) Buscar(pid int, pagina uint32) (uint32, bool) {
+	for _, entrada := range tlb.Entradas {
+		if entrada.PID == pid && entrada.Pagina == pagina {
+			// ¡TLB hit!
+			return entrada.Marco, true
+		}
+	}
+	// TLB miss
+	return 0, false
+}
+
+func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
+	// Buscar si ya existe
+	for i, entrada := range tlb.Entradas {
+		if entrada.PID == pid && entrada.Pagina == pagina {
+			tlb.Entradas[i].Marco = marco
+			return
+		}
+	}
+
+	// Si no existe, agregar al final
+	tlb.Entradas = append(tlb.Entradas, EntradaTLB{
+		PID: pid, Pagina: pagina, Marco: marco,
+	})
+}
+
+/*ConsultarPaginaEnMemoria*/
+func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error) {
+	url := fmt.Sprintf("http://memoria/pagina", pid, pagina)
+	body := map[string]any{
+		"pid":    pid,
+		"pagina": pagina,
+	}
+
+	jsonData, _ := json.Marshal(body)
+
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("error al consultar Memoria: %s", resp.Status)
+	}
+
+	var respuesta struct {
+		Frame uint32 `json:"frame"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&respuesta); err != nil {
+		return 0, err
+	}
+
+	return respuesta.Frame, nil
+}
+
+/*F para crear un log en el archivo*/
+var Logger *slog.Logger
+
+func InitLogger(nombreArchivo string) {
+	archivo, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		panic("No se pudo abrir el archivo de log: " + err.Error())
+	}
+
+	handler := slog.NewJSONHandler(archivo, nil) // o usar NewTextHandler si querés logs legibles
+	Logger = slog.New(handler)
+}
+
+var proceso = Proceso{
+	PID: 0,
+	PC:  0,
+}
+
+func handleDispatch(w http.ResponseWriter, r *http.Request) {
+
+	if err := json.NewDecoder(r.Body).Decode(&proceso); err != nil {
+		slog.Error("Error al recibir proceso", "error", err)
+		http.Error(w, "Error en formato de proceso", http.StatusBadRequest)
+		return
+	}
+	Logger.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
+	slog.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
+
+	proceso.TERMINADO = false
+	go cicloDeInstruccion()
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Proceso recibido OK"))
+
+}
+
+var mmu = new(MMU)
+
+func cicloDeInstruccion() {
+	for {
+		instruccion, _ := fetch(proceso.PID, proceso.PC)
+		instDecod, _ := decode(instruccion)
+		execute(instDecod, &proceso, mmu)
+		if proceso.TERMINADO {
+			Logger.Info("Proceso %d terminado", proceso.PID)
+			return
+		}
+	}
+}
+
+func handleInterrupt(w http.ResponseWriter, r *http.Request) {
+	slog.Info("Interrupción recibida")
+	w.Write([]byte("CPU: Interrupción procesada"))
+}
