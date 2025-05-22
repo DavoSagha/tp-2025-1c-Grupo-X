@@ -58,8 +58,6 @@ type RequestFromIO struct {
 	Port_io int    `json:"port_io"`
 }
 
-var dispositivosIO map[string]DispositivoIO // Alli se guardan todos los dispositivos IO
-
 // Manejamos handshake de IO
 func handleIO(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Kernel: Recibimos un handshake de IO")
@@ -134,6 +132,8 @@ func LoadConfig(path string) (Config, error) {
 }
 
 // VARIABLES GLOBALES
+var colasBloqueadosIO map[string][]int
+var dispositivosIO map[string]DispositivoIO // Alli se guardan todos los dispositivos IO
 var configKer Config
 var processes []*PCB
 var nextPID = 1
@@ -141,6 +141,7 @@ var colaNew = NewPCBQueue()
 var colaReady = NewPCBQueue()
 var colaExec = NewPCBQueue() // Aunque solo tenga uno, por diseño uniforme
 var colaBlocked = NewPCBQueue()
+var colaSuspBlocked = NewPCBQueue()
 var colaExit = NewPCBQueue()
 
 func main() {
@@ -159,7 +160,7 @@ func main() {
 	slog.SetLogLoggerLevel(getLogLevel(configKer))
 
 	// Syscall INIT_PROC
-	http.HandleFunc("/createProcess", handleCreateProcess)
+	//http.HandleFunc("/createProcess", handleCreateProcess)
 
 	http.HandleFunc("/syscall", handleSyscall)
 
@@ -239,11 +240,11 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			finalizarProceso(processes[syscall.PID])
 			return
 		}
-
+		colaExec.Dequeue()                           //Ver de cambiar cuando se trabaje con varios CPU
 		manejarIO(syscall.PID, nombreDispositivo, t) //dejo pendiente de desarrollo manejarIO
 
 	case "INIT_PROC":
-		colaExec.Dequeue()
+		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		if len(syscall.Params) < 2 {
 			slog.Info("Faltan parámetros para INIT_PROC, se esperan [nombreArchivo, tamanio]")
 			return
@@ -259,14 +260,14 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			slog.Error("Tamaño inválido: %s", syscall.Params[1])
 			return
 		}
-		crearProceso(syscall.PID, nombreArchivo, tamanio) //falta terminar de definir el flujo que va a tener, como cambiar en handlerCreateProcess y demás.
+		crearProcesoYEncolar(syscall.PID, nombreArchivo, tamanio) //falta terminar de definir el flujo que va a tener, como cambiar en handlerCreateProcess y demás.
 
 	case "DUMP_MEMORY":
-		colaExec.Dequeue()
+		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		realizarDump(syscall.PID)
 
 	case "EXIT":
-		colaExec.Dequeue()
+		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		finalizarProceso(processes[syscall.PID])
 
 	}
@@ -316,8 +317,8 @@ func ejecutarProceso(pid int, pc int) {
 
 }
 
-func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
-	//Obtiene el nombre del archivo de pseudocodigo con las instrucciones
+func crearProcesoYEncolar(pid int, nombre string, tamanio int) {
+	/*//Obtiene el nombre del archivo de pseudocodigo con las instrucciones
 	filename := r.URL.Query().Get("filename")
 	//Obtiene el tamaño en páginas de memoria del proceso a ejecutar
 	sizeStr := r.URL.Query().Get("size")
@@ -335,14 +336,14 @@ func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("Kernel: creando proceso", "metodo", r.Method, "filename", filename)
 
-	/*Esto lo hace memoria. Nosotros solo se lo deberiamos pasar para que lea el contenido
+	Esto lo hace memoria. Nosotros solo se lo deberiamos pasar para que lea el contenido
 	instructions, err := readInstructions(filename)
 	if err != nil {
 		slog.Error("Error leyendo pseudocódigo", "err", err)
 		http.Error(w, "No se pudo leer el pseudocódigo", 500)
 		return
 	}*/
-	createdPCB := createProcess(filename, size)
+	createdPCB := createProcess(nombre, tamanio)
 	colaNew.Enqueue(createdPCB)
 
 	if consultarMemoria(createdPCB) {
@@ -350,7 +351,8 @@ func handleCreateProcess(w http.ResponseWriter, r *http.Request) {
 		colaReady.Enqueue(createdPCB)
 	}
 
-	w.Write([]byte(fmt.Sprintf("Proceso %d creado con tamaño %d en NEW\n", createdPCB.PID, size)))
+	slog.Info("Se crea el proceso %d - Estado: NEW", createdPCB.PID)
+	//w.Write([]byte(fmt.Sprintf("Proceso %d creado con tamaño %d en NEW\n", createdPCB.PID, size)))
 }
 
 func handleSchedule(w http.ResponseWriter, r *http.Request) {
@@ -493,6 +495,8 @@ func finalizarProceso(pcb *PCB) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
+		pcb.CambiarEstado("EXIT")
+		colaExit.Enqueue(pcb)
 		slog.Info("Proceso finalizado",
 			"PID", pcb.PID,
 			"Métricas de Estados", pcb.StateMetrics,
@@ -502,7 +506,13 @@ func finalizarProceso(pcb *PCB) {
 	}
 
 	// Ahora sí: pasar otro proceso de NEW a READY
-	intentarInicializarSiguiente()
+	if colaSuspBlocked.IsEmpty() {
+		intentarInicializarSiguiente()
+	}
+	if !colaReady.IsEmpty() {
+		siguiente := colaReady.Dequeue()
+		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
+	}
 }
 
 func intentarInicializarSiguiente() {
