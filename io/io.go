@@ -2,33 +2,158 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
+	"time"
 )
 
-func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
+type Config struct {
+	Ip_kernel   string `json:"ip_kernel"`
+	Port_kernel int    `json:"port_kernel"`
+	Port_io     int    `json:"port_io"`
+	Ip_io       string `json:"ip_io"`
+	Log_level   string `json:"log_level"`
+}
 
-	http.HandleFunc("/readDevice", handleReadDevice)
-	http.HandleFunc("/writeDevice", handleWriteDevice)
+type RequestToKernel struct {
+	Name    string `json:"name"`
+	Ip_io   string `json:"ip_io"`
+	Port_io int    `json:"port_io"`
+}
 
-	slog.Info("Servidor de IO iniciado", "puerto", 8002)
-	err := http.ListenAndServe(":8002", nil)
+type RequestFromKernel struct {
+	Time int `json:"time"`
+}
+
+const (
+	LevelTrace = slog.Level(-8)
+	LevelDebug = slog.Level(-4)
+	LevelWarn  = slog.Level(4)
+	LevelError = slog.Level(8)
+	LevelInfo  = slog.Level(0)
+)
+
+func LoadConfig(path string) (Config, error) {
+	var config Config
+	file, err := os.Open(path)
 	if err != nil {
-		slog.Error("Error al iniciar el servidor de IO", "error", err)
+		return config, err
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+	err = decoder.Decode(&config)
+	return config, err
+}
+
+func getLogLevel(config Config) slog.Level {
+	switch config.Log_level {
+	case "TRACE":
+		return LevelTrace
+	case "DEBUG":
+		return LevelDebug
+	case "WARN":
+		return LevelWarn
+	case "ERROR":
+		return LevelError
+	default:
+		return LevelInfo
 	}
 }
 
-func handleReadDevice(w http.ResponseWriter, r *http.Request) {
-	slog.Info("IO: leyendo desde dispositivo", "metodo", r.Method, "path", r.URL.Path)
-	w.Write([]byte("IO: leyendo desde dispositivo..."))
+func main() {
+	// Creamos logger
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
+	// Recibimos config
+	config, err := LoadConfig("config.json")
+	if err != nil {
+		slog.Error("Error loading config", "error", err)
+		return
+	}
+
+	// Establecemos el nivel de log
+	slog.SetLogLoggerLevel(getLogLevel(config))
+
+	// Recibimos el nombre
+	if len(os.Args[1:]) == 0 {
+		slog.Error("Hay que especificar el nombre", "error", errors.New("El nombre no fue especificado"))
+		return
+	}
+	name := os.Args[1]
+
+	// Hacemos handshake con Kernel
+	kernelURL := fmt.Sprintf("http://%s:%d", config.Ip_kernel, config.Port_kernel)
+	p := new(RequestToKernel)
+	p.Name = name
+	p.Ip_io = config.Ip_io
+	p.Port_io = config.Port_io
+	b, err := json.Marshal(p)
+	if err != nil {
+		slog.Error("Error al serializar a JSON desde el tipo de estructura Go nativo", "error", err)
+		return
+	}
+	body := bytes.NewBuffer(b)
+	slog.Info("Realizando handshake con Kernel...")
+	resp, err := http.Post(kernelURL, "application/json; charset=utf-8", body)
+	if err != nil {
+		slog.Error("Error al hacer POST request a Kernel", "error", err)
+		return
+	}
+	defer resp.Body.Close()
+	slog.Info("Handshake con Kernel fue realizado exitosamente")
+
+	// Establecemos una funcion para manejar peticiones
+	http.HandleFunc("/handlePeticion", handleRequest)
+
+	// Iniciamos el servidor
+	slog.Info("Iniciando servidor de IO con el nombre "+name+"...", "puerto", config.Port_io)
+	err = http.ListenAndServe(":"+strconv.Itoa(config.Port_io), nil)
+	if err != nil {
+		slog.Error("Error al iniciar el servidor de IO", "error", err)
+		return
+	}
 }
 
-func handleWriteDevice(w http.ResponseWriter, r *http.Request) {
-	slog.Info("IO: escribiendo en dispositivo", "metodo", r.Method, "path", r.URL.Path)
-	w.Write([]byte("IO: escribiendo en dispositivo..."))
+func handleRequest(w http.ResponseWriter, r *http.Request) {
+	// Verificamos que el metodo de request is POST
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		slog.Error("Error al recibir una peticion de Kernel", "error", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Recibimos request body
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "Error reading request body", http.StatusBadRequest)
+		slog.Error("Error al recibir request body de Kernel ", "error", http.StatusBadRequest)
+		return
+	}
+	defer r.Body.Close()
+
+	// Convertimos JSON data en go struct
+	var data RequestFromKernel
+	err = json.Unmarshal(body, &data)
+	if err != nil {
+		http.Error(w, "Error unmarshaling JSON", http.StatusBadRequest)
+		slog.Error("Error unmarshaling JSON", "error", http.StatusBadRequest)
+		return
+	}
+
+	// Iniciamos un usleep
+	time.Sleep(time.Duration(data.Time * 1000000000))
+
+	// Enviamos la respuesta
+	responseMessage := fmt.Sprintf("Request was realized successfully")
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte(responseMessage))
 }
-
-
