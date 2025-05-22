@@ -272,6 +272,20 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func manejarIO(pid int, nombreIO string, tiempo int) {
+	ip := dispositivosIO[nombreIO].Ip
+	puerto := dispositivosIO[nombreIO].Port
+	jsonReq, err := json.Marshal(map[string]interface{}{"time": tiempo, "pid": pid})
+	if err != nil {
+		slog.Error("PID %d - Error al serializar JSON para IO: %v", pid, err)
+	}
+	resp, err := http.Post(ip+":"+strconv.Itoa(puerto)+"/io", "application/json; charset=utf-8", bytes.NewBuffer(jsonReq))
+	if err != nil {
+		slog.Error("PID %d - Error al hacer POST to IO: %v", pid, err)
+	}
+
+}
+
 func ejecutarProceso(pid int, pc int) {
 
 	slog.Info("## (%d) - Dispatch hacia CPU con PC: %d", pid, pc)
