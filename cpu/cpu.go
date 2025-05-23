@@ -301,8 +301,12 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		slog.Info("PID %d solicita INIT_PROC: archivo=%s, tamaño=%d", pcb.PID, archivo, tamanio)
 
 		payload := map[string]interface{}{
-			"pid_padre": pcb.PID,
-			"params":    []any{pcb.PC, archivo, tamanio},
+			"pid": pcb.PID,
+			"params": []string{
+				fmt.Sprintf("%d", pcb.PC),
+				archivo,
+				fmt.Sprintf("%d", tamanio),
+			},
 		}
 
 		err = hacerSyscall("INIT_PROC", payload)
@@ -336,6 +340,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		payload := map[string]interface{}{
 			"pid": pcb.PID,
+			"params":  []any{},
 		}
 
 		err := hacerSyscall("EXIT", payload)

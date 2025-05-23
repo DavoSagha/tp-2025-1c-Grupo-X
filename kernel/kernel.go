@@ -205,7 +205,7 @@ func main() {
 	// Syscall INIT_PROC
 	//http.HandleFunc("/createProcess", handleCreateProcess)
 
-	http.HandleFunc("/syscall", handleSyscall)
+	http.HandleFunc("/syscall/", handleSyscall)
 
 	// Interno para debugging/testing
 	http.HandleFunc("/schedule", handleSchedule)
@@ -254,7 +254,9 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Syscall recibida", "syscall", syscallName)
 	// Parsear el body
 	var syscall Syscall
+	slog.Info("Syscall recibida", "Body", r.Body)
 	if err := json.NewDecoder(r.Body).Decode(&syscall); err != nil {
+		slog.Error("JSON Invalido", "error", err)
 		http.Error(w, "JSON inválido", http.StatusBadRequest)
 		return
 	}
