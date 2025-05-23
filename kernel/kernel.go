@@ -60,13 +60,13 @@ type RequestFromIO struct {
 
 // Manejamos handshake de IO
 func handleIO(w http.ResponseWriter, r *http.Request) {
-	logger.Info("Kernel: Recibimos un handshake de IO")
+	slog.Info("Kernel: Recibimos un handshake de IO")
 
 	decoder := json.NewDecoder(r.Body)
 	var data RequestFromIO
 	err := decoder.Decode(&data)
 	if err != nil {
-		logger.Error("Kernel: Error al recibir el handshake de IO", "error", err)
+		slog.Error("Kernel: Error al recibir el handshake de IO", "error", err)
 		panic(err)
 	}
 	_, ok := dispositivosIO[data.Name]
@@ -78,9 +78,9 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 			Port:  data.Port_io,
 			State: "DISPONIBLE",
 		}
-		logger.Info("Kernel: Nuevo dispositivo de IO fue conectado exitosamente", "nombre", data.Name, "ip", data.Ip_io, "puerto", data.Port_io)
+		slog.Info("Kernel: Nuevo dispositivo de IO fue conectado exitosamente", "nombre", data.Name, "ip", data.Ip_io, "puerto", data.Port_io)
 	} else {
-		logger.Error("Kernel: Nuevo dispositivo de IO no fue conectado ya que existe uno con el mismo nombre")
+		slog.Error("Kernel: Nuevo dispositivo de IO no fue conectado ya que existe uno con el mismo nombre")
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -174,7 +174,7 @@ func LoadConfig(path string) (Config, error) {
 }
 
 // VARIABLES GLOBALES
-var logger *slog.Logger
+// var logger *slog.Logger
 var colaBloqueadosIO map[string]*IoReqQueue
 var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
 var configKer Config
@@ -194,7 +194,7 @@ func main() {
 	// Recibimos config
 	conf, err := LoadConfig("config.json")
 	if err != nil {
-		logger.Error("Error loading config", "error", err)
+		slog.Error("Error loading config", "error", err)
 		return
 	}
 	configKer = conf
@@ -223,7 +223,7 @@ func main() {
 
 	//Creación de Proceso Inicial
 	initialPCB := createProcess(initialFilename, initialSize)
-	logger.Info("Creando proceso inicial", "PCB Inicial", initialPCB)
+	slog.Info("Creando proceso inicial", "PCB Inicial", initialPCB)
 
 	dispositivosIO = map[string]*DispositivoIO{}
 
@@ -236,13 +236,13 @@ func main() {
 	}
 
 	// Iniciamos el servidor
-	logger.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
+	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
 	err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
 	if err != nil {
-		logger.Error("Error al iniciar el servidor de Kernel", "error", err)
+		slog.Error("Error al iniciar el servidor de Kernel", "error", err)
 	}
 
-	logger.Info("Servidor de Kernel iniciado", "puerto", strconv.Itoa(configKer.Port_kernel))
+	slog.Info("Servidor de Kernel iniciado", "puerto", strconv.Itoa(configKer.Port_kernel))
 
 }
 
@@ -251,7 +251,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 	// Extraer nombre de syscall desde el path
 	syscallName := strings.TrimPrefix(r.URL.Path, "/syscall/")
 
-	logger.Info("Syscall recibida", "syscall", syscallName)
+	slog.Info("Syscall recibida", "syscall", syscallName)
 	// Parsear el body
 	var syscall Syscall
 	if err := json.NewDecoder(r.Body).Decode(&syscall); err != nil {
@@ -262,32 +262,32 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 	switch syscallName {
 	case "IO":
 		if len(syscall.Params) < 3 {
-			logger.Error("Faltan parametros para IO, se esperan [PC,nombreDispositivo, tiempo]")
+			slog.Error("Faltan parametros para IO, se esperan [PC,nombreDispositivo, tiempo]")
 			return
 		}
 		nombreDispositivo := strings.TrimSpace(syscall.Params[1])
 		if nombreDispositivo == "" {
-			logger.Error("PID %d - Nombre de dispositivo vacio", syscall.PID)
+			slog.Error("PID %d - Nombre de dispositivo vacio", syscall.PID)
 			finalizarProceso(processes[syscall.PID])
 			return
 		}
 
 		if !existeDispositivo(nombreDispositivo) {
-			logger.Error("PID %d - Dispositivo %s no existe", syscall.PID, nombreDispositivo)
+			slog.Error("PID %d - Dispositivo %s no existe", syscall.PID, nombreDispositivo)
 			finalizarProceso(processes[syscall.PID])
 			return
 		}
 
 		t, err := strconv.Atoi(syscall.Params[2])
 		if err != nil || t <= 0 {
-			logger.Error("PID %d - Tiempo invalido para IO: %s", syscall.PID, syscall.Params[2])
+			slog.Error("PID %d - Tiempo invalido para IO: %s", syscall.PID, syscall.Params[2])
 			finalizarProceso(processes[syscall.PID])
 			return
 		}
 		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		pc, err := strconv.Atoi(syscall.Params[0])
 		if err != nil {
-			logger.Error("PC Invalido: %s", syscall.Params[0])
+			slog.Error("PC Invalido: %s", syscall.Params[0])
 			return
 		}
 		processes[syscall.PID].ProgramCounter = pc + 1 //Actualizo ProgramCounter
@@ -302,28 +302,28 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			manejarIO(syscall.PID, nombreDispositivo, t)
 		}
 	case "INIT_PROC":
-		logger.Info("Syscall INIT_PROC recibida")
+		slog.Info("Syscall INIT_PROC recibida")
 		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		if len(syscall.Params) < 3 {
-			logger.Info("Faltan parámetros para INIT_PROC, se esperan [PC,nombreArchivo, tamanio]")
+			slog.Info("Faltan parámetros para INIT_PROC, se esperan [PC,nombreArchivo, tamanio]")
 			return
 		}
 		nombreArchivo := strings.TrimSpace(syscall.Params[1])
 		if nombreArchivo == "" {
-			logger.Error("Nombre de archivo vacio")
+			slog.Error("Nombre de archivo vacio")
 			return
 		}
 
 		tamanio, err := strconv.Atoi(syscall.Params[2])
 		if err != nil || tamanio <= 0 {
-			logger.Error("Tamanioo invalido: %s", syscall.Params[2])
+			slog.Error("Tamanioo invalido: %s", syscall.Params[2])
 			return
 		}
 
 	case "DUMP_MEMORY":
 		pc, err := strconv.Atoi(syscall.Params[0])
 		if err != nil {
-			logger.Error("PC Invalido: %s", syscall.Params[0])
+			slog.Error("PC Invalido: %s", syscall.Params[0])
 			return
 		}
 		processes[syscall.PID].ProgramCounter = pc //Actualizo ProgramCounter
@@ -351,12 +351,12 @@ func manejarIO(pid int, nombreIO string, tiempo int) {
 	puerto := dispositivosIO[nombreIO].Port
 	jsonReq, err := json.Marshal(map[string]interface{}{"time": tiempo, "pid": pid})
 	if err != nil {
-		logger.Error("PID %d - Error al serializar JSON para IO: %v", pid, err)
+		slog.Error("PID %d - Error al serializar JSON para IO: %v", pid, err)
 		return
 	}
 	resp, err := http.Post(ip+":"+strconv.Itoa(puerto)+"/io", "application/json; charset=utf-8", bytes.NewBuffer(jsonReq))
 	if err != nil {
-		logger.Error("PID %d - Error al hacer POST to IO: %v", pid, err)
+		slog.Error("PID %d - Error al hacer POST to IO: %v", pid, err)
 		return
 	}
 	defer manejarRespuestaDeIo(pid, nombreIO, resp)
@@ -365,7 +365,7 @@ func manejarIO(pid int, nombreIO string, tiempo int) {
 func ejecutarProceso(pid int, pc int) {
 
 	fmt.Println("Dispatch hacia CPU del proceso", "PID", pid)
-	logger.Info("## (%d) - Dispatch hacia CPU", "PID", pid, "PC", pc)
+	slog.Info("## (%d) - Dispatch hacia CPU", "PID", pid, "PC", pc)
 
 	url := fmt.Sprintf("http://%s:%d/dispatch", configKer.Ip_cpu, configKer.Port_cpu)
 
@@ -376,7 +376,7 @@ func ejecutarProceso(pid int, pc int) {
 	}
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
-		logger.Error("PID %d - Error al serializar JSON para dispatch: %v", pid, err)
+		slog.Error("PID %d - Error al serializar JSON para dispatch: %v", pid, err)
 		finalizarProceso(processes[pid])
 		return
 	}
@@ -384,12 +384,12 @@ func ejecutarProceso(pid int, pc int) {
 	// Enviamos el request
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil || resp.StatusCode != http.StatusOK {
-		logger.Error("PID %d - Error al enviar a CPU: %v", pid, err)
+		slog.Error("PID %d - Error al enviar a CPU: %v", pid, err)
 		finalizarProceso(processes[pid])
 		return
 	}
 
-	logger.Info("PID %d - Enviado correctamente a CPU", "PID", pid)
+	slog.Info("PID %d - Enviado correctamente a CPU", "PID", pid)
 
 }
 
@@ -427,12 +427,12 @@ func crearProcesoYEncolar(pid int, nombre string, tamanio int) {
 		colaReady.Enqueue(createdPCB)
 	}
 
-	logger.Info("Se crea el proceso %d - Estado: NEW", createdPCB.PID)
+	slog.Info("Se crea el proceso %d - Estado: NEW", createdPCB.PID)
 	//w.Write([]byte(fmt.Sprintf("Proceso %d creado con tamaño %d en NEW\n", createdPCB.PID, size)))
 }
 
 func handleSchedule(w http.ResponseWriter, r *http.Request) {
-	logger.Info("Kernel: planificando procesos", "metodo", r.Method)
+	slog.Info("Kernel: planificando procesos", "metodo", r.Method)
 	w.Write([]byte("Kernel: planificando procesos..."))
 }
 
@@ -445,7 +445,7 @@ func realizarDump(pid int) {
 	url := fmt.Sprintf("http://%s:%d/dump_memory %d", configKer.Ip_memory, configKer.Port_memory, pid)
 	resp, err := http.Get(url)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		logger.Error("PID %d - Error al pedir DUMP_MEMORY: %v", pid, err)
+		slog.Error("PID %d - Error al pedir DUMP_MEMORY: %v", pid, err)
 		finalizarProceso(processes[pid])
 		return
 	}
@@ -475,7 +475,7 @@ func createProcess(filename string, size int) *PCB {
 
 	processes = append(processes, pcb)
 
-	logger.Info("Proceso creado", "PID", pcb.PID, "filename", filename, "size", size)
+	slog.Info("Proceso creado", "PID", pcb.PID, "filename", filename, "size", size)
 	nextPID++
 
 	return pcb
@@ -514,7 +514,7 @@ func consultarMemoria(pcb *PCB) bool {
 	ruta := "../utils/pseudocodigos/" + pcb.Filename
 	data, err := os.ReadFile(ruta)
 	if err != nil {
-		logger.Error("Error leyendo pseudocódigo", "err", err)
+		slog.Error("Error leyendo pseudocódigo", "err", err)
 		return false
 	}
 
@@ -536,12 +536,12 @@ func consultarMemoria(pcb *PCB) bool {
 	}
 
 	body := bytes.NewBuffer(b)
-	logger.Info("## Realizamos handshake con Memoria")
+	slog.Info("## Realizamos handshake con Memoria")
 	url := fmt.Sprintf("http://%s:%d/cargar_proceso", configKer.Ip_memory, configKer.Port_memory)
 	resp, err := http.Post(url, "application/json", body)
 	fmt.Println("Enviando proceso a Memoria:", pcb.PID)
 	if err != nil {
-		logger.Info("## Error al hacer handshake con Memoria", "error", err)
+		slog.Info("## Error al hacer handshake con Memoria", "error", err)
 	}
 	defer resp.Body.Close()
 
@@ -560,7 +560,7 @@ func (q *PCBQueue) EnqueueFront(pcb *PCB) {
 }
 
 func finalizarProceso(pcb *PCB) {
-	logger.Info("Finalizando proceso", "PID", pcb.PID)
+	slog.Info("Finalizando proceso", "PID", pcb.PID)
 
 	// Mandamos a memoria que libere recursos
 	data := map[string]int{"pid": pcb.PID}
@@ -569,7 +569,7 @@ func finalizarProceso(pcb *PCB) {
 	url := fmt.Sprintf("http://%s:%d/finalizar", configKer.Ip_memory, configKer.Port_memory)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
-		logger.Error("Error al finalizar proceso en Memoria", "error", err)
+		slog.Error("Error al finalizar proceso en Memoria", "error", err)
 		return
 	}
 	defer resp.Body.Close()
@@ -577,12 +577,12 @@ func finalizarProceso(pcb *PCB) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		pcb.CambiarEstado("EXIT")
 		colaExit.Enqueue(pcb)
-		logger.Info("Proceso finalizado",
+		slog.Info("Proceso finalizado",
 			"PID", pcb.PID,
 			"Métricas de Estados", pcb.StateMetrics,
 			"Tiempos por Estado (ms)", pcb.TimeMetrics)
 	} else {
-		logger.Warn("Memoria no respondió correctamente", "code", resp.StatusCode)
+		slog.Warn("Memoria no respondió correctamente", "code", resp.StatusCode)
 	}
 
 	// Ahora sí: pasar otro proceso de NEW a READY
@@ -597,7 +597,7 @@ func finalizarProceso(pcb *PCB) {
 
 func intentarInicializarSiguiente() {
 	if colaNew.IsEmpty() {
-		logger.Info("No hay procesos esperando en NEW")
+		slog.Info("No hay procesos esperando en NEW")
 		return
 	}
 
@@ -605,11 +605,11 @@ func intentarInicializarSiguiente() {
 	if consultarMemoria(siguiente) {
 		siguiente.CambiarEstado("READY")
 		colaReady.Enqueue(siguiente)
-		logger.Info("Proceso movido a READY", "PID", siguiente.PID)
+		slog.Info("Proceso movido a READY", "PID", siguiente.PID)
 	} else {
 		// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
 		colaNew.EnqueueFront(siguiente)
-		logger.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
+		slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
 	}
 }
 
@@ -621,7 +621,7 @@ func (pcb *PCB) CambiarEstado(nuevoEstado string) {
 		duracion := float64(now - pcb.LastStateChange) // milisegundos
 		pcb.TimeMetrics[pcb.CurrentState] += duracion
 	}
-	logger.Info("Cambio de estado",
+	slog.Info("Cambio de estado",
 		"PID", pcb.PID,
 		"de", pcb.CurrentState,
 		"a", nuevoEstado,
