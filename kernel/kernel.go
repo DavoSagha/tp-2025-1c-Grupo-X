@@ -402,6 +402,7 @@ func existeDispositivo(nombre string) bool {
 func (q *IoReqQueue) Enqueue(ioReq *IoReq) {
 	q.items = append(q.items, ioReq)
 }
+
 func (q *IoReqQueue) Dequeue() *IoReq {
 	if len(q.items) == 0 {
 		return nil

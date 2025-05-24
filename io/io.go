@@ -105,7 +105,7 @@ func handleKernelRequest(w http.ResponseWriter, r *http.Request) {
 	//Inicio de IO: “## PID: <PID> - Inicio de IO - Tiempo: <TIEMPO_IO>”.
 	var timeSec = data.Time * 1000000000
 	// Iniciamos un usleep
-	slog.Info(fmt.Sprintf("Inicio de IO: ## PID: %d - Inicio de IO - Tiempo: %d", data.PID, timeSec))
+	slog.Info(fmt.Sprintf("Inicio de IO: ## PID: %d - Inicio de IO - Tiempo: %d", data.PID, data.Time))
 	time.Sleep(time.Duration(timeSec))
 
 	// Enviamos la respuesta
@@ -117,7 +117,6 @@ func handleKernelRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 // ------------------
-
 // MAIN
 func main() {
 
