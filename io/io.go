@@ -100,11 +100,14 @@ func handleKernelRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	//Inicio de IO: “## PID: <PID> - Inicio de IO - Tiempo: <TIEMPO_IO>”.
 	// Iniciamos un usleep
+	slog.Info("Inicio de IO: - Tiempo:", "tiempo", strconv.Itoa(data.Time*1000000000))
 	time.Sleep(time.Duration(data.Time * 1000000000))
 
 	// Enviamos la respuesta
-	slog.Info("Termina el bloqueo por IO")
+	slog.Info("Finalización de IO")
+
 	responseMessage := fmt.Sprintf("Request was realized successfully")
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(responseMessage))
