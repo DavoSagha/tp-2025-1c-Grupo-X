@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Estructura para procesos en memoria
@@ -34,6 +36,9 @@ type Config struct {
 }
 
 var procesos = make(map[int]Proceso)
+
+var memoriaPorPID = make(map[int][]byte)
+
 var configMem Config
 
 // Carga un archivo de pseudocódigo y lo guarda en procesos
@@ -88,32 +93,33 @@ func LoadConfig(path string) (Config, error) {
 	return config, err
 }
 
-func main() {
-	// Carga los archivos que tengas que manejar (modificá con tus PIDs y archivos)
-	//cargarArchivo(1, "proceso_1.txt")
-	//cargarArchivo(2, "proceso_2.txt")
-
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
-
-	// Recibimos config
-	conf, err := LoadConfig("config.json")
+func realizarDump(pid int, memoria []byte, pathDumps string) error {
+	// Asegurarse de que el path exista
+	err := os.MkdirAll(pathDumps, os.ModePerm)
 	if err != nil {
-		slog.Error("Error loading config", "error", err)
-		return
+		return fmt.Errorf("no se pudo crear directorio dump: %w", err)
 	}
-	configMem = conf
 
-	// Establecemos log level
-	slog.SetLogLoggerLevel(getLogLevel(configMem))
+	// Timestamp: YYYYMMDD-HHMMSS
+	timestamp := time.Now().Format("20060102-150405")
 
-	http.HandleFunc("/cargar_proceso", cargarProcesoHandler) // para agregar procesos nuevos en ejecución
-	http.HandleFunc("/instruccion", instruccionHandler)      // devuelve instrucción puntual
-	http.HandleFunc("/espacio_libre", espacioLibreHandler)   // devuelve espacio libre mock
-	http.HandleFunc("/finalizar", finalizarHandler)          // finaliza un proceso
+	// Nombre del archivo
+	fileName := fmt.Sprintf("%d-%s.dmp", pid, timestamp)
+	fullPath := filepath.Join(pathDumps, fileName)
 
-	fmt.Println("Servidor Memoria escuchando en :8001")
-	log.Fatal(http.ListenAndServe(":8001", nil))
+	// Crear archivo y escribir memoria
+	file, err := os.Create(fullPath)
+	if err != nil {
+		return fmt.Errorf("no se pudo crear archivo dump: %w", err)
+	}
+	defer file.Close()
+
+	_, err = file.Write(memoria)
+	if err != nil {
+		return fmt.Errorf("error al escribir en archivo dump: %w", err)
+	}
+
+	return nil
 }
 
 func cargarProcesoHandler(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +136,11 @@ func cargarProcesoHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	procesos[p.PID] = p
+	tamano := 1024 // tamaño de la memoria del proceso en bytes
+
+	memoria := make([]byte, tamano) // crea un slice vacío de bytes
+	memoriaPorPID[p.PID] = memoria
+
 	w.WriteHeader(http.StatusCreated)
 	fmt.Fprintf(w, "Proceso %d cargado", p.PID)
 }
@@ -234,40 +245,69 @@ func espacioLibreHandler(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(resp)
 }
 
-// memoria.go
+func DumpHandler(w http.ResponseWriter, r *http.Request) {
+	// Solo permitir método GET o POST
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		http.Error(w, "Método no permitido", http.StatusMethodNotAllowed)
+		return
+	}
 
-/*
-package main
+	// Obtener el PID desde query param: ?pid=123
+	pidStr := r.URL.Query().Get("pid")
+	if pidStr == "" {
+		http.Error(w, "Falta el parámetro 'pid'", http.StatusBadRequest)
+		return
+	}
 
-import (
-	"log/slog"
-	"net/http"
-	"os"
-)
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil {
+		http.Error(w, "PID inválido", http.StatusBadRequest)
+		return
+	}
+
+	memoria, existe := memoriaPorPID[pid]
+	if !existe {
+		http.Error(w, "PID no encontrado", http.StatusNotFound)
+		slog.Error("PID no encontrado en memoria", "pid", pid)
+		return
+	}
+
+	err = realizarDump(pid, memoria, configMem.DumpPath)
+	if err != nil {
+		slog.Error("Error realizando dump", "pid", pid, "error", err)
+		http.Error(w, "Error realizando dump", http.StatusInternalServerError)
+		return
+	}
+
+	slog.Info("Dump realizado con éxito", "pid", pid)
+	fmt.Fprintf(w, "Dump realizado con éxito para PID %d\n", pid)
+}
 
 func main() {
+	// Carga los archivos que tengas que manejar (modificá con tus PIDs y archivos)
+	//cargarArchivo(1, "proceso_1.txt")
+	//cargarArchivo(2, "proceso_2.txt")
+
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
-	http.HandleFunc("/read", handleRead)
-	http.HandleFunc("/write", handleWrite)
-
-	slog.Info("Servidor de Memoria iniciado", "puerto", 8000)
-	err := http.ListenAndServe(":8000", nil)
+	// Recibimos config
+	conf, err := LoadConfig("config.json")
 	if err != nil {
-		slog.Error("Error al iniciar el servidor de Memoria", "error", err)
+		slog.Error("Error loading config", "error", err)
+		return
 	}
+	configMem = conf
+
+	// Establecemos log level
+	slog.SetLogLoggerLevel(getLogLevel(configMem))
+
+	http.HandleFunc("/cargar_proceso", cargarProcesoHandler) // para agregar procesos nuevos en ejecución
+	http.HandleFunc("/instruccion", instruccionHandler)      // devuelve instrucción puntual
+	http.HandleFunc("/espacio_libre", espacioLibreHandler)   // devuelve espacio libre mock
+	http.HandleFunc("/finalizar", finalizarHandler)          // finaliza un proceso
+	http.HandleFunc("/realizarDump", DumpHandler)            // finaliza un proceso
+
+	fmt.Println("Servidor Memoria escuchando en :8001")
+	log.Fatal(http.ListenAndServe(":8001", nil))
 }
-
-func handleRead(w http.ResponseWriter, r *http.Request) {
-	slog.Info("Memoria: leyendo datos", "metodo", r.Method, "path", r.URL.Path)
-	w.Write([]byte("Memoria: leyendo datos..."))
-}
-
-func handleWrite(w http.ResponseWriter, r *http.Request) {
-	slog.Info("Memoria: escribiendo datos", "metodo", r.Method, "path", r.URL.Path)
-	w.Write([]byte("Memoria: escribiendo datos..."))
-}
-
-
-*/
