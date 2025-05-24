@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -17,7 +18,23 @@ type Proceso struct {
 	Tamano int      `json:"tamano"`
 }
 
+type Config struct {
+	PortMemory     int    `json:"port_memory"`
+	IpMemory       string `json:"ip_memory"`
+	MemorySize     int    `json:"memory_size"`
+	PageSize       int    `json:"page_size"`
+	EntriesPerPage int    `json:"entries_per_page"`
+	NumberOfLevels int    `json:"number_of_levels"`
+	MemoryDelay    int    `json:"memory_delay"`
+	SwapfilePath   string `json:"swapfile_path"`
+	SwapDelay      int    `json:"swap_delay"`
+	Log_level      string `json:"log_level"`
+	DumpPath       string `json:"dump_path"`
+	ScriptsPath    string `json:"scripts_path"`
+}
+
 var procesos = make(map[int]Proceso)
+var configMem Config
 
 // Carga un archivo de pseudocódigo y lo guarda en procesos
 func cargarArchivo(pid int, filename string) {
@@ -35,14 +52,65 @@ func cargarArchivo(pid int, filename string) {
 	procesos[pid] = proceso
 }
 
+func getLogLevel(config Config) slog.Level {
+	switch config.Log_level {
+	case "TRACE":
+		return LevelTrace
+	case "DEBUG":
+		return LevelDebug
+	case "WARN":
+		return LevelWarn
+	case "ERROR":
+		return LevelError
+	default:
+		return LevelInfo
+	}
+}
+
+const (
+	LevelTrace = slog.Level(-8)
+	LevelDebug = slog.Level(-4)
+	LevelWarn  = slog.Level(4)
+	LevelError = slog.Level(8)
+	LevelInfo  = slog.Level(0)
+)
+
+func LoadConfig(path string) (Config, error) {
+	var config Config
+	file, err := os.Open(path)
+	if err != nil {
+		return config, err
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+	err = decoder.Decode(&config)
+	return config, err
+}
+
 func main() {
 	// Carga los archivos que tengas que manejar (modificá con tus PIDs y archivos)
 	//cargarArchivo(1, "proceso_1.txt")
 	//cargarArchivo(2, "proceso_2.txt")
 
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	slog.SetDefault(logger)
+
+	// Recibimos config
+	conf, err := LoadConfig("config.json")
+	if err != nil {
+		slog.Error("Error loading config", "error", err)
+		return
+	}
+	configMem = conf
+
+	// Establecemos log level
+	slog.SetLogLoggerLevel(getLogLevel(configMem))
+
 	http.HandleFunc("/cargar_proceso", cargarProcesoHandler) // para agregar procesos nuevos en ejecución
 	http.HandleFunc("/instruccion", instruccionHandler)      // devuelve instrucción puntual
 	http.HandleFunc("/espacio_libre", espacioLibreHandler)   // devuelve espacio libre mock
+	http.HandleFunc("/finalizar", finalizarHandler)          // finaliza un proceso
 
 	fmt.Println("Servidor Memoria escuchando en :8001")
 	log.Fatal(http.ListenAndServe(":8001", nil))
@@ -64,6 +132,48 @@ func cargarProcesoHandler(w http.ResponseWriter, r *http.Request) {
 	procesos[p.PID] = p
 	w.WriteHeader(http.StatusCreated)
 	fmt.Fprintf(w, "Proceso %d cargado", p.PID)
+}
+
+func finalizarHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		http.Error(w, "Método no permitido", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		PID int `json:"pid"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "JSON inválido", http.StatusBadRequest)
+		return
+	}
+
+	err := liberarRecursosProceso(req.PID)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Error al liberar proceso: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	slog.Info("Proceso finalizado exitosamente", "PID", req.PID)
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Proceso finalizado"))
+}
+
+func liberarRecursosProceso(pid int) error {
+	/*// Eliminar tablas
+	  delete(tablasPrimerNivel, pid)
+	  delete(tablasSegundoNivel, pid)
+
+	  // Liberar frames
+	  if frames, ok := framesAsignados[pid]; ok {
+	      for _, f := range frames {
+	          bitmapFrames[f] = false
+	      }
+	      delete(framesAsignados, pid)
+	  }
+	*/
+	return nil
 }
 
 // GET /instruccion?pid=1&indice=3

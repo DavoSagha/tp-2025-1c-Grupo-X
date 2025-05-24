@@ -252,7 +252,6 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		pcb.PC = nuevoPC
 
 	case "IO":
-
 		if len(inst.Args) < 2 {
 			slog.Error("IO mal formada, se espera nombre y tiempo.")
 			return
@@ -281,7 +280,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			slog.Error("Fallo en syscall IO: ", "error", err)
 			return
 		}
-
+		proceso.TERMINADO = true
 		// ❗ No se avanza el PC: el proceso se bloquea
 
 		return
