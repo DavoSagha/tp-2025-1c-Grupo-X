@@ -10,5 +10,5 @@
     "alpha": 0.5,
     "initial_estimate": 10000,
     "suspension_time": 4500,
-    "log_level": "ERROR"
+    "log_level": "INFO"
 }
