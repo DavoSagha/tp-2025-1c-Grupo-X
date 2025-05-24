@@ -658,6 +658,8 @@ func main() {
 		return
 	}
 
+	dispositivosIO = map[string]*DispositivoIO{}
+
 	// CORUTINA DE INICIO DE SERVER
 	slog.Info("Starting server on port", "port", strconv.Itoa(configKer.Port_kernel))
 	go func() {
