@@ -91,7 +91,7 @@ func main() {
 	name := os.Args[1]
 
 	// Hacemos handshake con Kernel
-	kernelURL := fmt.Sprintf("http://%s:%d", config.Ip_kernel, config.Port_kernel)
+	kernelURL := fmt.Sprintf("http://%s:%d/handlePeticion", config.Ip_kernel, config.Port_kernel)
 	p := new(RequestToKernel)
 	p.Name = name
 	p.Ip_io = config.Ip_io
@@ -112,7 +112,7 @@ func main() {
 	slog.Info("Handshake con Kernel fue realizado exitosamente")
 
 	// Establecemos una funcion para manejar peticiones
-	http.HandleFunc("/handlePeticion", handleRequest)
+	http.HandleFunc("/io", handleRequest)
 
 	// Iniciamos el servidor
 	slog.Info("Iniciando servidor de IO con el nombre "+name+"...", "puerto", config.Port_io)
@@ -125,6 +125,7 @@ func main() {
 
 func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// Verificamos que el metodo de request is POST
+	slog.Info("Entre al post de IO")
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		slog.Error("Error al recibir una peticion de Kernel", "error", http.StatusMethodNotAllowed)
@@ -153,6 +154,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	time.Sleep(time.Duration(data.Time * 1000000000))
 
 	// Enviamos la respuesta
+	slog.Info("Termina el bloqueo por IO")
 	responseMessage := fmt.Sprintf("Request was realized successfully")
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(responseMessage))

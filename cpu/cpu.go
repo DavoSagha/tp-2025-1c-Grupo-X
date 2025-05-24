@@ -101,10 +101,10 @@ func main() {
 	http.HandleFunc("/dispatch", handleDispatch)   //localhost:123.99.900:8080/dispatch
 	http.HandleFunc("/interrupt", handleInterrupt) //localhost:123.99.900:8080/interrupt
 
-	Logger.Info("Servidor de CPU iniciado", "puerto", 8003)
+	slog.Info("Servidor de CPU iniciado", "puerto", 8003)
 	err := http.ListenAndServe(":8003", nil)
 	if err != nil {
-		Logger.Error("Error al iniciar el servidor de CPU", "error", err)
+		slog.Error("Error al iniciar el servidor de CPU", "error", err)
 	}
 }
 
@@ -248,7 +248,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			return
 		}
 
-		Logger.Info("PID %d salta a la instrucción %d", pcb.PID, nuevoPC)
+		Logger.Info("Salta a la instrucción ", "PID", pcb.PID, "PC", nuevoPC)
 		pcb.PC = nuevoPC
 
 	case "IO":
@@ -258,36 +258,32 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			return
 		}
 
-		nombreArchivo, errs := strconv.Atoi(inst.Args[0])
-		if errs != nil {
-			slog.Error("IO: nombre inválido")
-			return
-		}
+		dispositivo := inst.Args[0]
 		duracion, err := strconv.Atoi(inst.Args[1])
 		if err != nil {
 			slog.Error("IO: duración inválida")
 			return
 		}
 
-		slog.Info("PID %d solicita operación de IO por %d ms", pcb.PID, duracion)
-
+		slog.Info("Solicita operación de IO por ", "PID", pcb.PID, "dispositivo", dispositivo, "duracion", duracion)
 
 		payload := map[string]interface{}{
 			"pid": pcb.PID,
 			"params": []string{
 				fmt.Sprintf("%d", pcb.PC),
-				fmt.Sprintf("%d", nombreArchivo),
+				dispositivo,
 				fmt.Sprintf("%d", duracion),
 			},
 		}
 
 		err = hacerSyscall("IO", payload)
 		if err != nil {
-			slog.Error("Fallo en syscall IO: %v", err)
+			slog.Error("Fallo en syscall IO: ", "error", err)
 			return
 		}
 
 		// ❗ No se avanza el PC: el proceso se bloquea
+
 		return
 
 	case "INIT_PROC":
@@ -299,11 +295,11 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		archivo := inst.Args[0]
 		tamanio, err := strconv.Atoi(inst.Args[1])
 		if err != nil {
-			slog.Error("Error al parsear tamaño en INIT_PROC: %v", err)
+			slog.Error("Error al parsear tamaño en INIT_PROC: ", "error", err)
 			return
 		}
 
-		slog.Info("PID %d solicita INIT_PROC: archivo=%s, tamaño=%d", pcb.PID, archivo, tamanio)
+		slog.Info("Solicita INIT_PROC: ", "PID", pcb.PID, "archivo", archivo, "tamanio", tamanio)
 
 		payload := map[string]interface{}{
 			"pid": pcb.PID,
@@ -325,7 +321,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		pcb.PC++
 
 	case "DUMP_MEMORY":
-		Logger.Info("PID %d ejecuta DUMP_MEMORY", pcb.PID)
+		Logger.Info("Ejecuta DUMP_MEMORY", "PID", pcb.PID)
 
 		payload := map[string]interface{}{
 			"pid": pcb.PID,
@@ -346,7 +342,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		Logger.Info("PID %d ejecuta EXIT", pcb.PID)
 
 		payload := map[string]interface{}{
-			"pid": pcb.PID,
+			"pid":    pcb.PID,
 			"params": []string{},
 		}
 
@@ -495,7 +491,6 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Error en formato de proceso", http.StatusBadRequest)
 		return
 	}
-	Logger.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
 	slog.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
 
 	proceso.TERMINADO = false
@@ -527,7 +522,7 @@ func cicloDeInstruccion() {
 		execute(instDecod, &proceso, mmu)
 
 		if proceso.TERMINADO {
-			slog.Info("Proceso %d terminado", proceso.PID)
+			slog.Info("Proceso terminado", "PID", proceso.PID)
 			return
 		}
 	}
