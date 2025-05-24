@@ -221,30 +221,34 @@ func main() {
 		return
 	}
 
+	dispositivosIO = map[string]*DispositivoIO{}
+
+	// Iniciamos el servidor
+	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
+	go func() {
+		err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
+		if err != nil {
+			slog.Error("Error al iniciar el servidor de Kernel", "error", err)
+		}
+	}()
+	//err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
+	slog.Info("Servidor de Kernel iniciado", "puerto", strconv.Itoa(configKer.Port_kernel))
+
+	fmt.Scanln()
+
 	//Creación de Proceso Inicial
 	initialPCB := createProcess(initialFilename, initialSize)
 	slog.Info("Creando proceso inicial", "PCB Inicial", initialPCB)
-
-	dispositivosIO = map[string]*DispositivoIO{}
-
-	//fmt.Scanln()
 
 	if consultarMemoria(initialPCB) {
 		initialPCB.CambiarEstado("READY")
 		colaReady.Enqueue(initialPCB)
 		ejecutarProceso(initialPCB.PID, initialPCB.ProgramCounter)
+		fmt.Scanln()
 	}
-
-	// Iniciamos el servidor
-	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
-	err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
-	if err != nil {
-		slog.Error("Error al iniciar el servidor de Kernel", "error", err)
-	}
-
-	slog.Info("Servidor de Kernel iniciado", "puerto", strconv.Itoa(configKer.Port_kernel))
 
 }
+
 
 func handleSyscall(w http.ResponseWriter, r *http.Request) {
 
@@ -321,6 +325,8 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			slog.Error("Tamanioo invalido: %s", syscall.Params[2])
 			return
 		}
+
+		crearProcesoYEncolar()
 
 	case "DUMP_MEMORY":
 		pc, err := strconv.Atoi(syscall.Params[0])
