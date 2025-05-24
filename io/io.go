@@ -70,10 +70,12 @@ type RequestToKernel struct {
 	Port_io int    `json:"port_io"`
 }
 type RequestFromKernel struct {
+	PID  int `json:"pid"`
 	Time int `json:"time"`
 }
 
 func handleKernelRequest(w http.ResponseWriter, r *http.Request) {
+
 	// Verificamos que el metodo de request is POST
 	//slog.Info("Entre al post de IO")
 	if r.Method != http.MethodPost {
@@ -101,12 +103,13 @@ func handleKernelRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	//Inicio de IO: “## PID: <PID> - Inicio de IO - Tiempo: <TIEMPO_IO>”.
+	var timeSec = data.Time * 1000000000
 	// Iniciamos un usleep
-	slog.Info("Inicio de IO: - Tiempo:", "tiempo", strconv.Itoa(data.Time*1000000000))
-	time.Sleep(time.Duration(data.Time * 1000000000))
+	slog.Info(fmt.Sprintf("Inicio de IO: ## PID: %d - Inicio de IO - Tiempo: %d", data.PID, timeSec))
+	time.Sleep(time.Duration(timeSec))
 
 	// Enviamos la respuesta
-	slog.Info("Finalización de IO")
+	slog.Info(fmt.Sprintf("Finalización de IO: ## PID: %d - Fin de IO", data.PID))
 
 	responseMessage := fmt.Sprintf("Request was realized successfully")
 	w.WriteHeader(http.StatusOK)
