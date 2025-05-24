@@ -138,8 +138,7 @@ func cargarProcesoHandler(w http.ResponseWriter, r *http.Request) {
 	procesos[p.PID] = p
 	tamano := 1024 // tamaño de la memoria del proceso en bytes
 
-	memoria := make([]byte, tamano) // crea un slice vacío de bytes
-	memoriaPorPID[p.PID] = memoria
+	asignarMemoria(p.PID, tamano)
 
 	w.WriteHeader(http.StatusCreated)
 	fmt.Fprintf(w, "Proceso %d cargado", p.PID)
@@ -281,6 +280,12 @@ func DumpHandler(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("Dump realizado con éxito", "pid", pid)
 	fmt.Fprintf(w, "Dump realizado con éxito para PID %d\n", pid)
+}
+
+func asignarMemoria(pid int, size int) {
+	memoria := make([]byte, size)
+	memoriaPorPID[pid] = memoria
+	slog.Info("Memoria asignada", "pid", pid, "size", size)
 }
 
 func main() {
