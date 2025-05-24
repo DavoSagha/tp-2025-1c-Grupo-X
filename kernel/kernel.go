@@ -391,6 +391,7 @@ func crearProcesoYEncolar(pid int, nombre string, tamanio int) {
 	colaNew.Enqueue(createdPCB)
 
 	if consultarMemoria(createdPCB) {
+		colaNew.Dequeue()
 		createdPCB.CambiarEstado("READY")
 		colaReady.Enqueue(createdPCB)
 	}
