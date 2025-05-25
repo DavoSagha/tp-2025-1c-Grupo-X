@@ -72,6 +72,7 @@ type RequestToKernel struct {
 
 type RequestFromKernel struct {
 	Time int `json:"time"`
+	PID  int `json:"pid"`
 }
 
 func handleRequest(w http.ResponseWriter, r *http.Request) {
@@ -100,12 +101,15 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 		slog.Error("Error unmarshaling JSON", "error", http.StatusBadRequest)
 		return
 	}
-	slog.Info(fmt.Sprintf("Inicio de IO - Tiempo: %d", data.Time))
+
+	slog.Info(fmt.Sprintf("## PID: %d - Inicio de IO - Tiempo: %d", data.PID, data.Time))
 
 	// Iniciamos un usleep
 	time.Sleep(time.Duration(data.Time * 1000000000))
 
 	// Enviamos la respuesta
+	slog.Info(fmt.Sprintf("## PID: %d - Fin de IO", data.PID))
+
 	slog.Info("Fin de IO")
 	responseMessage := "Request was realized successfully"
 	w.WriteHeader(http.StatusOK)
