@@ -159,7 +159,17 @@ var colaSuspBlocked = NewPCBQueue()
 var colaExit = NewPCBQueue()
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	logFile, err := os.OpenFile("kernel.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		panic("Cannot open log file: " + err.Error())
+	}
+	defer logFile.Close()
+	// Crear un handler que escriba en el archivo
+	handler := slog.NewTextHandler(logFile, &slog.HandlerOptions{
+		Level: slog.LevelInfo, // Puedes cambiar a LevelDebug, etc.
+	})
+	// Establecer el logger por defecto con el handler creado
+	logger := slog.New(handler)
 	slog.SetDefault(logger)
 
 	// Recibimos config

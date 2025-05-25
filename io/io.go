@@ -14,24 +14,8 @@ import (
 	"time"
 )
 
-type Config struct {
-	Ip_kernel   string `json:"ip_kernel"`
-	Port_kernel int    `json:"port_kernel"`
-	Port_io     int    `json:"port_io"`
-	Ip_io       string `json:"ip_io"`
-	Log_level   string `json:"log_level"`
-}
-
-type RequestToKernel struct {
-	Name    string `json:"name"`
-	Ip_io   string `json:"ip_io"`
-	Port_io int    `json:"port_io"`
-}
-
-type RequestFromKernel struct {
-	Time int `json:"time"`
-}
-
+// --------------------------------------------------------------------------
+// LOGGER
 const (
 	LevelTrace = slog.Level(-8)
 	LevelDebug = slog.Level(-4)
@@ -39,19 +23,6 @@ const (
 	LevelError = slog.Level(8)
 	LevelInfo  = slog.Level(0)
 )
-
-func LoadConfig(path string) (Config, error) {
-	var config Config
-	file, err := os.Open(path)
-	if err != nil {
-		return config, err
-	}
-	defer file.Close()
-
-	decoder := json.NewDecoder(file)
-	err = decoder.Decode(&config)
-	return config, err
-}
 
 func getLogLevel(config Config) slog.Level {
 	switch config.Log_level {
@@ -68,9 +39,92 @@ func getLogLevel(config Config) slog.Level {
 	}
 }
 
+// --------------------------------------------------------------------------
+// CONFIG
+type Config struct {
+	Ip_kernel   string `json:"ip_kernel"`
+	Port_kernel int    `json:"port_kernel"`
+	Port_io     int    `json:"port_io"`
+	Ip_io       string `json:"ip_io"`
+	Log_level   string `json:"log_level"`
+}
+
+func LoadConfig(path string) (Config, error) {
+	var config Config
+	file, err := os.Open(path)
+	if err != nil {
+		return config, err
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+	err = decoder.Decode(&config)
+	return config, err
+}
+
+// --------------------------------------------------------------------------
+// APIs
+type RequestToKernel struct {
+	Name    string `json:"name"`
+	Ip_io   string `json:"ip_io"`
+	Port_io int    `json:"port_io"`
+}
+
+type RequestFromKernel struct {
+	Time int `json:"time"`
+}
+
+func handleRequest(w http.ResponseWriter, r *http.Request) {
+	// Verificamos que el metodo de request is POST
+	slog.Info("Entre al post de IO")
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		slog.Error("Error al recibir una peticion de Kernel", "error", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Recibimos request body
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "Error reading request body", http.StatusBadRequest)
+		slog.Error("Error al recibir request body de Kernel ", "error", http.StatusBadRequest)
+		return
+	}
+	defer r.Body.Close()
+
+	// Convertimos JSON data en go struct
+	var data RequestFromKernel
+	err = json.Unmarshal(body, &data)
+	if err != nil {
+		http.Error(w, "Error unmarshaling JSON", http.StatusBadRequest)
+		slog.Error("Error unmarshaling JSON", "error", http.StatusBadRequest)
+		return
+	}
+
+	// Iniciamos un usleep
+	time.Sleep(time.Duration(data.Time * 1000000000))
+
+	// Enviamos la respuesta
+	slog.Info("Termina el bloqueo por IO")
+	responseMessage := fmt.Sprintf("Request was realized successfully")
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte(responseMessage))
+}
+
+// --------------------------------------------------------------------------
+// MAIN
 func main() {
-	// Creamos logger
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	logFile, err := os.OpenFile("io.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		panic("Cannot open log file: " + err.Error())
+	}
+	defer logFile.Close()
+	// Crear un handler que escriba en el archivo
+	handler := slog.NewTextHandler(logFile, &slog.HandlerOptions{
+		Level: slog.LevelInfo, // Puedes cambiar a LevelDebug, etc.
+	})
+	// Establecer el logger por defecto con el handler creado
+	logger := slog.New(handler)
 	slog.SetDefault(logger)
 
 	// Recibimos config
@@ -121,41 +175,4 @@ func main() {
 		slog.Error("Error al iniciar el servidor de IO", "error", err)
 		return
 	}
-}
-
-func handleRequest(w http.ResponseWriter, r *http.Request) {
-	// Verificamos que el metodo de request is POST
-	slog.Info("Entre al post de IO")
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		slog.Error("Error al recibir una peticion de Kernel", "error", http.StatusMethodNotAllowed)
-		return
-	}
-
-	// Recibimos request body
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "Error reading request body", http.StatusBadRequest)
-		slog.Error("Error al recibir request body de Kernel ", "error", http.StatusBadRequest)
-		return
-	}
-	defer r.Body.Close()
-
-	// Convertimos JSON data en go struct
-	var data RequestFromKernel
-	err = json.Unmarshal(body, &data)
-	if err != nil {
-		http.Error(w, "Error unmarshaling JSON", http.StatusBadRequest)
-		slog.Error("Error unmarshaling JSON", "error", http.StatusBadRequest)
-		return
-	}
-
-	// Iniciamos un usleep
-	time.Sleep(time.Duration(data.Time * 1000000000))
-
-	// Enviamos la respuesta
-	slog.Info("Termina el bloqueo por IO")
-	responseMessage := fmt.Sprintf("Request was realized successfully")
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(responseMessage))
 }
