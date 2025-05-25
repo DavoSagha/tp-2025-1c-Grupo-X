@@ -94,6 +94,7 @@ func cargarArchivo(pid int, filename string) {
 		Tamano: len(instrucciones), // o tamaño real si tenés otro dato
 	}
 	procesos[pid] = proceso
+	slog.Info("## PID: %d - Proceso Creado - Tamaño: %d", proceso.PID, proceso.Tamano)
 }
 
 func realizarDump(pid int, memoria []byte, pathDumps string) error {
@@ -185,6 +186,12 @@ func instruccionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	slog.Info(fmt.Sprintf("## PID: %d - Obtener instrucción: %d - Instrucción: %s",
+		proceso.PID,
+		indice,
+		proceso.Codigo[indice],
+	))
+
 	// Devolver la instrucción en JSON por si necesitás más info después
 	resp := struct {
 		Instruccion string `json:"instruccion"`
@@ -265,7 +272,9 @@ func dumpMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	slog.Info("DUMP_MEMORY solicitado", "PID", pid, "Tamaño", proceso.Tamano)
+	//slog.Info("DUMP_MEMORY solicitado", "PID", pid, "Tamaño", proceso.Tamano)
+	slog.Info(fmt.Sprintf("## PID: %d - Memory Dump solicitado", pid))
+
 	var buffer strings.Builder
 	for i, linea := range proceso.Codigo {
 		slog.Debug("Instrucción", "PID", pid, "Índice", i, "Código", linea)
@@ -281,14 +290,12 @@ func dumpMemory(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("Dump de memoria generado correctamente\n"))
+
 }
 
 // --------------------------------------------------------------------------
 // MAIN
 func main() {
-	// Carga los archivos que tengas que manejar (modificá con tus PIDs y archivos)
-	//cargarArchivo(1, "proceso_1.txt")
-	//cargarArchivo(2, "proceso_2.txt")
 
 	logFile, err := os.OpenFile("memoria.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
 	if err != nil {
