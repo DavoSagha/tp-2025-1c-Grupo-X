@@ -111,9 +111,46 @@ func main() {
 	http.HandleFunc("/instruccion", instruccionHandler)      // devuelve instrucción puntual
 	http.HandleFunc("/espacio_libre", espacioLibreHandler)   // devuelve espacio libre mock
 	http.HandleFunc("/finalizar", finalizarHandler)          // finaliza un proceso
+	http.HandleFunc("/dump_memory", dumpMemory)          // finaliza un proceso
+
 
 	fmt.Println("Servidor Memoria escuchando en :8001")
 	log.Fatal(http.ListenAndServe(":8001", nil))
+}
+
+func dumpMemory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Método no permitido", http.StatusMethodNotAllowed)
+		return
+	}
+
+	pidStr := r.URL.Query().Get("pid")
+	if pidStr == "" {
+		http.Error(w, "Falta el parámetro pid", http.StatusBadRequest)
+		slog.Error("Falta el parámetro pid")
+		return
+	}
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil {
+		http.Error(w, "PID inválido", http.StatusBadRequest)
+		slog.Error("ID inválido")
+		return
+	}
+
+	proceso, ok := procesos[pid]
+	if !ok {
+		http.Error(w, "Proceso no encontrado", http.StatusNotFound)
+		slog.Error("Proceso no encontrado")
+		return
+	}
+
+	slog.Info("DUMP_MEMORY solicitado", "PID", pid, "Tamaño", proceso.Tamano)
+	for i, linea := range proceso.Codigo {
+		slog.Debug("Instrucción", "PID", pid, "Índice", i, "Código", linea)
+	}
+
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("Dump de memoria generado correctamente\n"))
 }
 
 func cargarProcesoHandler(w http.ResponseWriter, r *http.Request) {

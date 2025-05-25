@@ -410,13 +410,14 @@ func realizarDump(pid int) {
 	processes[pid-1].CambiarEstado("BLOCKED")
 	colaBlocked.Enqueue(processes[pid-1])
 
-	url := fmt.Sprintf("http://%s:%d/dump_memory %d", configKer.Ip_memory, configKer.Port_memory, pid)
+	url := fmt.Sprintf("http://%s:%d/dump_memory?pid=%d", configKer.Ip_memory, configKer.Port_memory, pid)
 	resp, err := http.Get(url)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		slog.Error("Error al pedir DUMP_MEMORY", "PID", pid, "error", err)
 		finalizarProceso(processes[pid-1])
 		return
 	}
+	slog.Info("Dump de memoria generado correctamente")
 
 	colaBlocked.Dequeue()
 	processes[pid-1].CambiarEstado("READY")
