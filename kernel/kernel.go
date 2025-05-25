@@ -189,7 +189,9 @@ func createProcess(filename string, size int) *PCB {
 
 	processes = append(processes, pcb)
 
-	slog.Info("Proceso creado", "PID", pcb.PID, "filename", filename, "size", size)
+	slog.Info(fmt.Sprintf("## %d Se crea el proceso - Estado: NEW", pcb.PID))
+
+	//slog.Info("Proceso creado", "PID", pcb.PID, "filename", filename, "size", size)
 	nextPID++
 
 	return pcb
@@ -257,13 +259,15 @@ func (pcb *PCB) CambiarEstado(nuevoEstado string) {
 		duracion := float64(now - pcb.LastStateChange) // milisegundos
 		pcb.TimeMetrics[pcb.CurrentState] += duracion
 	}
-	slog.Info("Cambio de estado",
+	/*slog.Info("Cambio de estado",
 		"PID", pcb.PID,
 		"estado_anterior", pcb.CurrentState,
 		"nuevo_estado", nuevoEstado,
 		"veces_en_estado_anterior", pcb.StateMetrics[pcb.CurrentState],
 		"tiempo_en_estado_anterior_ms", fmt.Sprintf("%.2f", pcb.TimeMetrics[pcb.CurrentState]),
-	)
+	)*/
+	slog.Info(fmt.Sprintf("## %d Pasa del estado %s al estado %s", pcb.PID, pcb.CurrentState, nuevoEstado))
+
 	// Actualiza métricas de estado
 	pcb.StateMetrics[nuevoEstado]++
 	pcb.CurrentState = nuevoEstado
@@ -282,7 +286,6 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 	// Extraer nombre de syscall desde el path
 	syscallName := strings.TrimPrefix(r.URL.Path, "/syscall/")
 
-	slog.Info("Syscall recibida", "syscall", syscallName)
 	// Parsear el body
 	var syscall Syscall
 	if err := json.NewDecoder(r.Body).Decode(&syscall); err != nil {
@@ -290,6 +293,8 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "JSON inválido", http.StatusBadRequest)
 		return
 	}
+
+	slog.Info(fmt.Sprintf("## %d - Solicitó syscall: %s", syscall.PID, syscallName))
 
 	switch syscallName {
 	case "IO":
@@ -329,7 +334,9 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			colaBloqueadosIO[nombreDispositivo] = NewIoqueue()
 		}
 		colaBloqueadosIO[nombreDispositivo].Enqueue(&IoReq{PID: syscall.PID, time: t})
-		slog.Info("Encolado en cola de bloqueados del dispositvo "+nombreDispositivo, "PID", syscall.PID)
+
+		slog.Info(fmt.Sprintf("## %d - Bloqueado por IO: %s", syscall.PID, nombreDispositivo))
+		//slog.Info("Encolado en cola de bloqueados del dispositvo "+nombreDispositivo, "PID", syscall.PID)
 		slog.Info("Datos del dispositivo ", "estado", dispositivosIO[nombreDispositivo])
 		slog.Info("Cantidad de registros en ColaReady antes", "cant", colaReady.Length())
 		siguiente := colaReady.Dequeue()
@@ -483,8 +490,7 @@ func consultarMemoria(pcb *PCB) bool {
 }
 
 func finalizarProceso(pcb *PCB) {
-	slog.Info("Finalizando proceso", "PID", pcb.PID)
-
+	slog.Info(fmt.Sprintf("## %d - Finaliza el proceso", pcb.PID))
 	// Mandamos a memoria que libere recursos
 	data := map[string]int{"pid": pcb.PID}
 	jsonData, _ := json.Marshal(data)
