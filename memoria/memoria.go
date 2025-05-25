@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
-	"path/filepath"
 )
 
 // Estructura para procesos en memoria
@@ -95,7 +95,17 @@ func main() {
 	//cargarArchivo(1, "proceso_1.txt")
 	//cargarArchivo(2, "proceso_2.txt")
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	logFile, err := os.OpenFile("memoria.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		panic("Cannot open log file: " + err.Error())
+	}
+	defer logFile.Close()
+	// Crear un handler que escriba en el archivo
+	handler := slog.NewTextHandler(logFile, &slog.HandlerOptions{
+		Level: slog.LevelInfo, // Puedes cambiar a LevelDebug, etc.
+	})
+	// Establecer el logger por defecto con el handler creado
+	logger := slog.New(handler)
 	slog.SetDefault(logger)
 
 	// Recibimos config
@@ -113,8 +123,7 @@ func main() {
 	http.HandleFunc("/instruccion", instruccionHandler)      // devuelve instrucción puntual
 	http.HandleFunc("/espacio_libre", espacioLibreHandler)   // devuelve espacio libre mock
 	http.HandleFunc("/finalizar", finalizarHandler)          // finaliza un proceso
-	http.HandleFunc("/dump_memory", dumpMemory)          // finaliza un proceso
-
+	http.HandleFunc("/dump_memory", dumpMemory)              // finaliza un proceso
 
 	fmt.Println("Servidor Memoria escuchando en :8001")
 	log.Fatal(http.ListenAndServe(":8001", nil))
