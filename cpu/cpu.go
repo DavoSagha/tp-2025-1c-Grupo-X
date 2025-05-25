@@ -14,103 +14,215 @@ import (
 	"time"
 )
 
-/*ENTRADA FETCH*/
+// --------------------------------------------------------------------------
+// LOGGER
+var Logger *slog.Logger
+
+func InitLogger(nombreArchivo string) {
+	archivo, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		panic("No se pudo abrir el archivo de log: " + err.Error())
+	}
+
+	handler := slog.NewJSONHandler(archivo, nil) // o usar NewTextHandler si querés logs legibles
+	Logger = slog.New(handler)
+}
+
+// --------------------------------------------------------------------------
+// PROCESOS
 type Proceso struct {
 	PID       int `json:"pid"`
 	PC        int `json:"pc"`
 	TERMINADO bool
 }
-
-/*SALIDA DECODE*/
 type InstruccionDecodificada struct {
 	Tipo string
 	Args []string
 }
-
-/*DIR LOGICA*/
 type DireccionLogica struct {
 	Pagina uint32
 	Offset uint32
 }
-
-/*TLB*/
 type EntradaTLB struct {
 	PID    int    // Proceso que hizo la traducción
 	Pagina uint32 // Página lógica
 	Marco  uint32 // ¡Este es el marco físico!
 }
-
 type TLB struct {
 	Entradas    []EntradaTLB
 	MaxEntradas int
 }
-
 type MMU struct {
 	TLB       *TLB
 	TamPagina uint32
 }
 
-/*ARCHIVO CONFIG*/
-type Config struct {
-	PortCPU          int    `json:"port_cpu"`
-	IPCPU            string `json:"ip_cpu"`
-	IPMemory         string `json:"ip_memory"`
-	PortMemory       int    `json:"port_memory"`
-	IPKernel         string `json:"ip_kernel"`
-	PortKernel       int    `json:"port_kernel"`
-	TLBEntries       int    `json:"tlb_entries"`
-	TLBReplacement   string `json:"tlb_replacement"`
-	CacheEntries     int    `json:"cache_entries"`
-	CacheReplacement string `json:"cache_replacement"`
-	CacheDelay       int    `json:"cache_delay"`
-	LogLevel         string `json:"log_level"`
-	CicloCpuMs       int    `json:"ciclo_cpu_ms"`
+var proceso = Proceso{
+	PID: 0,
+	PC:  0,
 }
 
-/*F para cargar a una variable los datos de config.json*/
-func cargarConfig(path string) (Config, error) {
-	var configL Config
+var mmu = new(MMU)
 
-	file, err := os.ReadFile(path)
-
+/*SYSCALL GENERAL*/
+func hacerSyscall(endpoint string, payload any) error {
+	data, _ := json.Marshal(payload)
+	url := "http://127.0.0.1:8002/syscall/" + endpoint
+	slog.Info("Enviando syscall", "URL", url)
+	Logger.Info("Enviando syscall", "URL", url)
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(data)) //Agregar Valores del Config
 	if err != nil {
-		return configL, err
+		return err
 	}
+	defer resp.Body.Close()
 
-	err = json.Unmarshal(file, &configL)
-	if err != nil {
-		return configL, err
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Kernel respondió con error: %s", resp.Status)
 	}
-
-	return configL, nil
+	return nil
 }
 
-/*CARGAR ARCHIVO DE CONFIGURACIÓN*/
-var configM Config
-
-func main() {
-
-	/*CREAR ARCHIVO DE LOGS*/
-	InitLogger("cpu.log")
-
-	//configM, errC := cargarConfig("config.json")
-	//if errC != nil {
-	//	Logger.Error("El archivo de configuración no fue cargado correctamente.")
-	//}
-
-	http.HandleFunc("/dispatch", handleDispatch)   //localhost:123.99.900:8080/dispatch
-	http.HandleFunc("/interrupt", handleInterrupt) //localhost:123.99.900:8080/interrupt
-
-	slog.Info("Servidor de CPU iniciado", "puerto", 8003)
-	err := http.ListenAndServe(":8003", nil)
-	if err != nil {
-		Logger.Error("Error al iniciar el servidor de CPU", "error", err)
-		slog.Error("Error al iniciar el servidor de CPU", "error", err)
+/*MMU, TRADUCCIÓN DIR LOGICA/FISICA*/
+func ParseDireccionLogica(dir uint32, tamPagina uint32) DireccionLogica {
+	return DireccionLogica{
+		Pagina: dir / tamPagina,
+		Offset: dir % tamPagina,
 	}
 }
+func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error) {
+	parsed := ParseDireccionLogica(dirLogica, mmu.TamPagina)
 
-/*FUNCIONES CICLO DE ISNTRUCCION*/
+	// 1. Buscar en TLB
+	if marco, ok := mmu.TLB.Buscar(pid, parsed.Pagina); ok {
+		return marco*mmu.TamPagina + parsed.Offset, nil
+	}
 
+	// 2. Pedir a Memoria el marco para esa página
+	marco, err := mmu.ConsultarPaginaEnMemoria(pid, parsed.Pagina)
+	if err != nil {
+		return 0, err // puede ser page fault
+	}
+
+	// 3. Guardar en TLB
+	mmu.TLB.Agregar(pid, parsed.Pagina, marco)
+
+	// 4. Calcular dirección física
+	return marco*mmu.TamPagina + parsed.Offset, nil
+}
+
+/*FUNCIONES TLB*/
+func (tlb *TLB) Buscar(pid int, pagina uint32) (uint32, bool) {
+	for _, entrada := range tlb.Entradas {
+		if entrada.PID == pid && entrada.Pagina == pagina {
+			// ¡TLB hit!
+			return entrada.Marco, true
+		}
+	}
+	// TLB miss
+	return 0, false
+}
+func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
+	// Buscar si ya existe
+	for i, entrada := range tlb.Entradas {
+		if entrada.PID == pid && entrada.Pagina == pagina {
+			tlb.Entradas[i].Marco = marco
+			return
+		}
+	}
+
+	// Si no existe, agregar al final
+	tlb.Entradas = append(tlb.Entradas, EntradaTLB{
+		PID: pid, Pagina: pagina, Marco: marco,
+	})
+}
+
+/*ConsultarPaginaEnMemoria*/
+func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error) {
+	url := fmt.Sprintf("http://memoria/pagina", pid, pagina)
+	body := map[string]any{
+		"pid":    pid,
+		"pagina": pagina,
+	}
+
+	jsonData, _ := json.Marshal(body)
+
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("error al consultar Memoria: %s", resp.Status)
+	}
+
+	var respuesta struct {
+		Frame uint32 `json:"frame"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&respuesta); err != nil {
+		return 0, err
+	}
+
+	return respuesta.Frame, nil
+}
+
+func handleDispatch(w http.ResponseWriter, r *http.Request) {
+
+	if err := json.NewDecoder(r.Body).Decode(&proceso); err != nil {
+		slog.Error("Error al recibir proceso", "error", err)
+		Logger.Error("Error al recibir proceso", "error", err)
+		http.Error(w, "Error en formato de proceso", http.StatusBadRequest)
+		return
+	}
+	slog.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
+	Logger.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
+
+	proceso.TERMINADO = false
+	go cicloDeInstruccion()
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Proceso recibido OK"))
+
+}
+func cicloDeInstruccion() {
+	slog.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
+	Logger.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
+
+	for {
+		instruccion, err := fetch(proceso.PID, proceso.PC)
+		if err != nil {
+			Logger.Error("Fetch falló", "error", err)
+			slog.Error("Fetch falló", "error", err)
+			return
+		}
+		Logger.Info("Instrucción obtenida", "PC", proceso.PC, "instruccion", instruccion)
+		slog.Info("Instrucción obtenida", "PC", proceso.PC, "instruccion", instruccion)
+
+		instDecod, err := decode(instruccion)
+		if err != nil {
+			Logger.Error("Falló el decode de la instrucción", "error", err)
+			slog.Error("Falló el decode de la instrucción", "error", err)
+			return
+		}
+
+		execute(instDecod, &proceso, mmu)
+
+		if proceso.TERMINADO {
+			Logger.Info("Proceso terminado", "PID", proceso.PID)
+			slog.Info("Proceso terminado", "PID", proceso.PID)
+			return
+		}
+	}
+}
+func handleInterrupt(w http.ResponseWriter, r *http.Request) {
+
+	Logger.Info("Interrupción recibida")
+	slog.Info("Interrupción recibida")
+	w.Write([]byte("CPU: Interrupción procesada"))
+}
+
+/*FUNCIONES CICLO DE INSTRUCCIÓN*/
 func fetch(pid int, pc int) (string, error) {
 	resp, err := http.Get(fmt.Sprintf("http://localhost:8001/instruccion?pid=%d&indice=%d", pid, pc))
 	if err != nil {
@@ -152,7 +264,6 @@ func fetch(pid int, pc int) (string, error) {
 
 	return instruccionJSON.Instruccion, nil
 }
-
 func decode(instruccion string) (*InstruccionDecodificada, error) {
 	partes := strings.Fields(instruccion)
 	if len(partes) == 0 {
@@ -168,7 +279,6 @@ func decode(instruccion string) (*InstruccionDecodificada, error) {
 		Args: partes[1:],
 	}, nil
 }
-
 func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	switch inst.Tipo {
@@ -397,183 +507,62 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 	}
 }
 
-/*SYSCALL GENERAL*/
-func hacerSyscall(endpoint string, payload any) error {
-	data, _ := json.Marshal(payload)
-	url := "http://127.0.0.1:8002/syscall/" + endpoint
-	slog.Info("Enviando syscall", "URL", url)
-	Logger.Info("Enviando syscall", "URL", url)
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(data)) //Agregar Valores del Config
+// --------------------------------------------------------------------------
+// CONFIG
+var configM Config
+
+type Config struct {
+	PortCPU          int    `json:"port_cpu"`
+	IPCPU            string `json:"ip_cpu"`
+	IPMemory         string `json:"ip_memory"`
+	PortMemory       int    `json:"port_memory"`
+	IPKernel         string `json:"ip_kernel"`
+	PortKernel       int    `json:"port_kernel"`
+	TLBEntries       int    `json:"tlb_entries"`
+	TLBReplacement   string `json:"tlb_replacement"`
+	CacheEntries     int    `json:"cache_entries"`
+	CacheReplacement string `json:"cache_replacement"`
+	CacheDelay       int    `json:"cache_delay"`
+	LogLevel         string `json:"log_level"`
+	CicloCpuMs       int    `json:"ciclo_cpu_ms"`
+}
+
+func cargarConfig(path string) (Config, error) {
+	var configL Config
+
+	file, err := os.ReadFile(path)
+
 	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Kernel respondió con error: %s", resp.Status)
-	}
-	return nil
-}
-
-/*MMU, TRADUCCIÓN DIR LOGICA/FISICA*/
-func ParseDireccionLogica(dir uint32, tamPagina uint32) DireccionLogica {
-	return DireccionLogica{
-		Pagina: dir / tamPagina,
-		Offset: dir % tamPagina,
-	}
-}
-func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error) {
-	parsed := ParseDireccionLogica(dirLogica, mmu.TamPagina)
-
-	// 1. Buscar en TLB
-	if marco, ok := mmu.TLB.Buscar(pid, parsed.Pagina); ok {
-		return marco*mmu.TamPagina + parsed.Offset, nil
+		return configL, err
 	}
 
-	// 2. Pedir a Memoria el marco para esa página
-	marco, err := mmu.ConsultarPaginaEnMemoria(pid, parsed.Pagina)
+	err = json.Unmarshal(file, &configL)
 	if err != nil {
-		return 0, err // puede ser page fault
+		return configL, err
 	}
 
-	// 3. Guardar en TLB
-	mmu.TLB.Agregar(pid, parsed.Pagina, marco)
-
-	// 4. Calcular dirección física
-	return marco*mmu.TamPagina + parsed.Offset, nil
+	return configL, nil
 }
 
-/*FUNCIONES TLB*/
-func (tlb *TLB) Buscar(pid int, pagina uint32) (uint32, bool) {
-	for _, entrada := range tlb.Entradas {
-		if entrada.PID == pid && entrada.Pagina == pagina {
-			// ¡TLB hit!
-			return entrada.Marco, true
-		}
-	}
-	// TLB miss
-	return 0, false
-}
+// --------------------------------------------------------------------------
+// MAIN
+func main() {
 
-func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
-	// Buscar si ya existe
-	for i, entrada := range tlb.Entradas {
-		if entrada.PID == pid && entrada.Pagina == pagina {
-			tlb.Entradas[i].Marco = marco
-			return
-		}
-	}
+	/*CREAR ARCHIVO DE LOGS*/
+	InitLogger("cpu.log")
 
-	// Si no existe, agregar al final
-	tlb.Entradas = append(tlb.Entradas, EntradaTLB{
-		PID: pid, Pagina: pagina, Marco: marco,
-	})
-}
+	//configM, errC := cargarConfig("config.json")
+	//if errC != nil {
+	//	Logger.Error("El archivo de configuración no fue cargado correctamente.")
+	//}
 
-/*ConsultarPaginaEnMemoria*/
-func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error) {
-	url := fmt.Sprintf("http://memoria/pagina", pid, pagina)
-	body := map[string]any{
-		"pid":    pid,
-		"pagina": pagina,
-	}
+	http.HandleFunc("/dispatch", handleDispatch)   //localhost:123.99.900:8080/dispatch
+	http.HandleFunc("/interrupt", handleInterrupt) //localhost:123.99.900:8080/interrupt
 
-	jsonData, _ := json.Marshal(body)
-
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	slog.Info("Servidor de CPU iniciado", "puerto", 8003)
+	err := http.ListenAndServe(":8003", nil)
 	if err != nil {
-		return 0, err
+		Logger.Error("Error al iniciar el servidor de CPU", "error", err)
+		slog.Error("Error al iniciar el servidor de CPU", "error", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("error al consultar Memoria: %s", resp.Status)
-	}
-
-	var respuesta struct {
-		Frame uint32 `json:"frame"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&respuesta); err != nil {
-		return 0, err
-	}
-
-	return respuesta.Frame, nil
-}
-
-/*F para crear un log en el archivo*/
-var Logger *slog.Logger
-
-func InitLogger(nombreArchivo string) {
-	archivo, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-	if err != nil {
-		panic("No se pudo abrir el archivo de log: " + err.Error())
-	}
-
-	handler := slog.NewJSONHandler(archivo, nil) // o usar NewTextHandler si querés logs legibles
-	Logger = slog.New(handler)
-}
-
-var proceso = Proceso{
-	PID: 0,
-	PC:  0,
-}
-
-func handleDispatch(w http.ResponseWriter, r *http.Request) {
-
-	if err := json.NewDecoder(r.Body).Decode(&proceso); err != nil {
-		slog.Error("Error al recibir proceso", "error", err)
-		Logger.Error("Error al recibir proceso", "error", err)
-		http.Error(w, "Error en formato de proceso", http.StatusBadRequest)
-		return
-	}
-	slog.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
-	Logger.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
-
-	proceso.TERMINADO = false
-	go cicloDeInstruccion()
-
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("Proceso recibido OK"))
-
-}
-
-var mmu = new(MMU)
-
-func cicloDeInstruccion() {
-	slog.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
-	Logger.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
-
-	for {
-		instruccion, err := fetch(proceso.PID, proceso.PC)
-		if err != nil {
-			Logger.Error("Fetch falló", "error", err)
-			slog.Error("Fetch falló", "error", err)
-			return
-		}
-		Logger.Info("Instrucción obtenida", "PC", proceso.PC, "instruccion", instruccion)
-		slog.Info("Instrucción obtenida", "PC", proceso.PC, "instruccion", instruccion)
-
-		instDecod, err := decode(instruccion)
-		if err != nil {
-			Logger.Error("Falló el decode de la instrucción", "error", err)
-			slog.Error("Falló el decode de la instrucción", "error", err)
-			return
-		}
-
-		execute(instDecod, &proceso, mmu)
-
-		if proceso.TERMINADO {
-			Logger.Info("Proceso terminado", "PID", proceso.PID)
-			slog.Info("Proceso terminado", "PID", proceso.PID)
-			return
-		}
-	}
-}
-
-func handleInterrupt(w http.ResponseWriter, r *http.Request) {
-
-	Logger.Info("Interrupción recibida")
-	slog.Info("Interrupción recibida")
-	w.Write([]byte("CPU: Interrupción procesada"))
 }
