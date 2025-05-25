@@ -13,6 +13,22 @@ import (
 	"time"
 )
 
+// VARIABLES GLOBALES
+// var logger *slog.Logger
+var colaBloqueadosIO map[string]*IoReqQueue
+var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
+var configKer Config
+var processes []*PCB
+var nextPID = 1
+var colaNew = NewPCBQueue()
+var colaReady = NewPCBQueue()
+var colaExec = NewPCBQueue() // Aunque solo tenga uno, por diseño uniforme
+var colaBlocked = NewPCBQueue()
+var colaSuspBlocked = NewPCBQueue()
+var colaExit = NewPCBQueue()
+
+// --------------------------------------------------------------------------
+// CONFIG
 type Config struct {
 	Ip_memory               string  `json:"ip_memory"`
 	Port_memory             int     `json:"port_memory"`
@@ -28,6 +44,47 @@ type Config struct {
 	Log_level               string  `json:"log_level"`
 }
 
+func LoadConfig(path string) (Config, error) {
+	var config Config
+	file, err := os.Open(path)
+	if err != nil {
+		return config, err
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+	err = decoder.Decode(&config)
+	return config, err
+}
+
+// --------------------------------------------------------------------------
+// LOGGER
+
+const (
+	LevelTrace = slog.Level(-8)
+	LevelDebug = slog.Level(-4)
+	LevelWarn  = slog.Level(4)
+	LevelError = slog.Level(8)
+	LevelInfo  = slog.Level(0)
+)
+
+func getLogLevel(config Config) slog.Level {
+	switch config.Log_level {
+	case "TRACE":
+		return LevelTrace
+	case "DEBUG":
+		return LevelDebug
+	case "WARN":
+		return LevelWarn
+	case "ERROR":
+		return LevelError
+	default:
+		return LevelInfo
+	}
+}
+
+// --------------------------------------------------------------------------
+// PROCESOS
 type PCB struct {
 	PID              int
 	CurrentState     string             // NEW, READY, EXEC, etc.
@@ -61,7 +118,6 @@ type IoReq struct {
 	PID  int
 	time int
 }
-
 type IoReqQueue struct {
 	items []*IoReq
 }
@@ -69,7 +125,6 @@ type IoReqQueue struct {
 func (q *IoReqQueue) Enqueue(ioReq *IoReq) {
 	q.items = append(q.items, ioReq)
 }
-
 func (q *IoReqQueue) Dequeue() *IoReq {
 	if len(q.items) == 0 {
 		return nil
@@ -78,18 +133,15 @@ func (q *IoReqQueue) Dequeue() *IoReq {
 	q.items = q.items[1:]
 	return first
 }
-
 func (q *IoReqQueue) Peek() *IoReq {
 	if len(q.items) == 0 {
 		return nil
 	}
 	return q.items[0]
 }
-
 func (q *IoReqQueue) IsEmpty() bool {
 	return len(q.items) == 0
 }
-
 func (q *IoReqQueue) Length() int {
 	return len(q.items)
 }
@@ -108,131 +160,123 @@ func NewPCBQueue() *PCBQueue {
 	return &PCBQueue{items: []*PCB{}}
 }
 
-func getLogLevel(config Config) slog.Level {
-	switch config.Log_level {
-	case "TRACE":
-		return LevelTrace
-	case "DEBUG":
-		return LevelDebug
-	case "WARN":
-		return LevelWarn
-	case "ERROR":
-		return LevelError
-	default:
-		return LevelInfo
+func crearProcesoYEncolar(pid int, nombre string, tamanio int) {
+	createdPCB := createProcess(nombre, tamanio)
+	slog.Info("Se crea un nuevo proceso", "PID", createdPCB.PID, "estado", "NEW")
+	colaNew.Enqueue(createdPCB)
+
+	if consultarMemoria(createdPCB) {
+		colaNew.Dequeue()
+		createdPCB.CambiarEstado("READY")
+		colaReady.Enqueue(createdPCB)
 	}
 }
 
-const (
-	LevelTrace = slog.Level(-8)
-	LevelDebug = slog.Level(-4)
-	LevelWarn  = slog.Level(4)
-	LevelError = slog.Level(8)
-	LevelInfo  = slog.Level(0)
-)
+func createProcess(filename string, size int) *PCB {
+	//Acá faltaría la llamada a Memoria para inicializarlo (Confirmar si hay espacio, Reservarlo, y obtener la tabla de páginas)
 
-func LoadConfig(path string) (Config, error) {
-	var config Config
-	file, err := os.Open(path)
-	if err != nil {
-		return config, err
-	}
-	defer file.Close()
+	pcb := &PCB{
+		PID:              nextPID,
+		CurrentState:     "NEW",
+		LastStateChange:  0,
+		StateMetrics:     make(map[string]int),
+		TimeMetrics:      make(map[string]float64),
+		BurstEstimate:    0,
+		ProgramCounter:   0,
+		Filename:         filename,
+		MemorySize:       size,
+		PagesTableNumber: -1}
 
-	decoder := json.NewDecoder(file)
-	err = decoder.Decode(&config)
-	return config, err
+	processes = append(processes, pcb)
+
+	slog.Info("Proceso creado", "PID", pcb.PID, "filename", filename, "size", size)
+	nextPID++
+
+	return pcb
 }
 
-// VARIABLES GLOBALES
-// var logger *slog.Logger
-var colaBloqueadosIO map[string]*IoReqQueue
-var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
-var configKer Config
-var processes []*PCB
-var nextPID = 1
-var colaNew = NewPCBQueue()
-var colaReady = NewPCBQueue()
-var colaExec = NewPCBQueue() // Aunque solo tenga uno, por diseño uniforme
-var colaBlocked = NewPCBQueue()
-var colaSuspBlocked = NewPCBQueue()
-var colaExit = NewPCBQueue()
+func (q *PCBQueue) Enqueue(pcb *PCB) {
+	q.items = append(q.items, pcb)
+}
 
-func main() {
-	logFile, err := os.OpenFile("kernel.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-	if err != nil {
-		panic("Cannot open log file: " + err.Error())
+func (q *PCBQueue) Dequeue() *PCB {
+	if len(q.items) == 0 {
+		return nil
 	}
-	defer logFile.Close()
-	// Crear un handler que escriba en el archivo
-	handler := slog.NewTextHandler(logFile, &slog.HandlerOptions{
-		Level: slog.LevelInfo, // Puedes cambiar a LevelDebug, etc.
-	})
-	// Establecer el logger por defecto con el handler creado
-	logger := slog.New(handler)
-	slog.SetDefault(logger)
+	first := q.items[0]
+	q.items = q.items[1:]
+	return first
+}
 
-	// Recibimos config
-	conf, err := LoadConfig("config.json")
-	if err != nil {
-		slog.Error("Error loading config", "error", err)
-		return
+func (q *PCBQueue) Peek() *PCB {
+	if len(q.items) == 0 {
+		return nil
 	}
-	configKer = conf
+	return q.items[0]
+}
 
-	// Establecemos log level
-	slog.SetLogLoggerLevel(getLogLevel(configKer))
+func (q *PCBQueue) IsEmpty() bool {
+	return len(q.items) == 0
+}
 
-	// Syscall INIT_PROC
-	//http.HandleFunc("/createProcess", handleCreateProcess)
+func (q *PCBQueue) Length() int {
+	return len(q.items)
+}
 
-	http.HandleFunc("/syscall/", handleSyscall)
+func (q *PCBQueue) EnqueueFront(pcb *PCB) {
+	q.items = append([]*PCB{pcb}, q.items...)
+}
 
-	// Interno para debugging/testing
-	http.HandleFunc("/schedule", handleSchedule)
-
-	// Manejar handshake de IO
-	http.HandleFunc("/handlePeticion", handleIO)
-
-	//Leemos argumentos iniciales
-	initialFilename := os.Args[1]
-	initialSize, err := strconv.Atoi(os.Args[2])
-	if err != nil {
-		slog.Error("Tamaño inválido:", "tamanio", os.Args[2])
+func intentarInicializarSiguiente() {
+	if colaNew.IsEmpty() {
+		slog.Info("No hay procesos esperando en NEW")
 		return
 	}
 
-	dispositivosIO = map[string]*DispositivoIO{}
-	colaBloqueadosIO = make(map[string]*IoReqQueue)
-
-	// Iniciamos el servidor
-	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
-	go func() {
-		err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
-		if err != nil {
-			slog.Error("Error al iniciar el servidor de Kernel", "error", err)
+	sigo := true
+	for !colaNew.IsEmpty() && sigo {
+		siguiente := colaNew.Dequeue()
+		if consultarMemoria(siguiente) {
+			siguiente.CambiarEstado("READY")
+			colaReady.Enqueue(siguiente)
+			slog.Info("Proceso movido a READY", "PID", siguiente.PID)
+		} else {
+			// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
+			colaNew.EnqueueFront(siguiente)
+			sigo = false
+			slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
 		}
-	}()
-	//err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
-	slog.Info("Servidor de Kernel iniciado", "puerto", strconv.Itoa(configKer.Port_kernel))
-
-	fmt.Scanln()
-
-	//Creación de Proceso Inicial
-	initialPCB := createProcess(initialFilename, initialSize)
-	slog.Info("Creando proceso inicial", "PCB Inicial", initialPCB)
-
-	if consultarMemoria(initialPCB) {
-		initialPCB.CambiarEstado("READY")
-		colaReady.Enqueue(initialPCB)
-		siguiente := colaReady.Dequeue()
-		slog.Info("Cantidad de registros en ColaReady desp", "cant", colaReady.Length())
-		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
-		fmt.Scanln()
 	}
-
 }
 
+func (pcb *PCB) CambiarEstado(nuevoEstado string) {
+	now := time.Now().UnixMilli()
+
+	// Si no es la primera vez (es decir, tiene un estado anterior)
+	if pcb.LastStateChange != 0 {
+		duracion := float64(now - pcb.LastStateChange) // milisegundos
+		pcb.TimeMetrics[pcb.CurrentState] += duracion
+	}
+	slog.Info("Cambio de estado",
+		"PID", pcb.PID,
+		"estado_anterior", pcb.CurrentState,
+		"nuevo_estado", nuevoEstado,
+		"veces_en_estado_anterior", pcb.StateMetrics[pcb.CurrentState],
+		"tiempo_en_estado_anterior_ms", fmt.Sprintf("%.2f", pcb.TimeMetrics[pcb.CurrentState]),
+	)
+	// Actualiza métricas de estado
+	pcb.StateMetrics[nuevoEstado]++
+	pcb.CurrentState = nuevoEstado
+	pcb.LastStateChange = now
+}
+
+func existeDispositivo(nombre string) bool {
+	_, existe := dispositivosIO[nombre]
+	return existe
+}
+
+// --------------------------------------------------------------------------
+// APIs
 func handleSyscall(w http.ResponseWriter, r *http.Request) {
 
 	// Extraer nombre de syscall desde el path
@@ -331,36 +375,9 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 
 }
 
-func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
-	processes[pid-1].CambiarEstado("READY")
-	colaReady.Enqueue(processes[pid-1])
-	if colaExec.IsEmpty() {
-		colaReady.Dequeue()
-		ejecutarProceso(processes[pid-1].PID, processes[pid-1].ProgramCounter)
-	}
-	colaBloqueadosIO[nombreIO].Dequeue()
-	if !colaBloqueadosIO[nombreIO].IsEmpty() {
-		manejarIO(colaBloqueadosIO[nombreIO].Peek().PID, nombreIO, colaBloqueadosIO[nombreIO].Peek().time)
-	}
-	resp.Body.Close()
-}
-
-func manejarIO(pid int, nombreIO string, tiempo int) {
-	dispositivosIO[nombreIO].State = "OCUPADO"
-	ip := dispositivosIO[nombreIO].Ip
-	puerto := dispositivosIO[nombreIO].Port
-	jsonReq, err := json.Marshal(map[string]interface{}{"time": tiempo, "pid": pid})
-	if err != nil {
-		slog.Error("Error al serializar JSON para IO", "PID", pid, "error", err)
-		return
-	}
-	url := fmt.Sprintf("http://%s:%d/io", ip, puerto)
-	resp, err := http.Post(url, "application/json; charset=utf-8", bytes.NewBuffer(jsonReq))
-	if err != nil {
-		slog.Error("Error al hacer POST to IO: ", "PID", pid, "error", err)
-		return
-	}
-	defer manejarRespuestaDeIo(pid, nombreIO, resp)
+func handleSchedule(w http.ResponseWriter, r *http.Request) {
+	slog.Info("Kernel: planificando procesos", "metodo", r.Method)
+	w.Write([]byte("Kernel: planificando procesos..."))
 }
 
 func ejecutarProceso(pid int, pc int) {
@@ -394,26 +411,6 @@ func ejecutarProceso(pid int, pc int) {
 
 }
 
-func crearProcesoYEncolar(pid int, nombre string, tamanio int) {
-
-	createdPCB := createProcess(nombre, tamanio)
-	slog.Info("Se crea un nuevo proceso", "PID", createdPCB.PID, "estado", "NEW")
-	colaNew.Enqueue(createdPCB)
-
-	if consultarMemoria(createdPCB) {
-		colaNew.Dequeue()
-		createdPCB.CambiarEstado("READY")
-		colaReady.Enqueue(createdPCB)
-	}
-
-	//w.Write([]byte(fmt.Sprintf("Proceso %d creado con tamaño %d en NEW\n", createdPCB.PID, size)))
-}
-
-func handleSchedule(w http.ResponseWriter, r *http.Request) {
-	slog.Info("Kernel: planificando procesos", "metodo", r.Method)
-	w.Write([]byte("Kernel: planificando procesos..."))
-}
-
 func realizarDump(pid int) {
 
 	colaExec.Dequeue()
@@ -437,57 +434,6 @@ func realizarDump(pid int) {
 	siguiente := colaReady.Dequeue()
 	slog.Info("Cantidad de registros en ColaReady desp", "cant", colaReady.Length())
 	ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
-}
-
-func createProcess(filename string, size int) *PCB {
-	//Acá faltaría la llamada a Memoria para inicializarlo (Confirmar si hay espacio, Reservarlo, y obtener la tabla de páginas)
-
-	pcb := &PCB{
-		PID:              nextPID,
-		CurrentState:     "NEW",
-		LastStateChange:  0,
-		StateMetrics:     make(map[string]int),
-		TimeMetrics:      make(map[string]float64),
-		BurstEstimate:    0,
-		ProgramCounter:   0,
-		Filename:         filename,
-		MemorySize:       size,
-		PagesTableNumber: -1}
-
-	processes = append(processes, pcb)
-
-	slog.Info("Proceso creado", "PID", pcb.PID, "filename", filename, "size", size)
-	nextPID++
-
-	return pcb
-}
-
-func (q *PCBQueue) Enqueue(pcb *PCB) {
-	q.items = append(q.items, pcb)
-}
-
-func (q *PCBQueue) Dequeue() *PCB {
-	if len(q.items) == 0 {
-		return nil
-	}
-	first := q.items[0]
-	q.items = q.items[1:]
-	return first
-}
-
-func (q *PCBQueue) Peek() *PCB {
-	if len(q.items) == 0 {
-		return nil
-	}
-	return q.items[0]
-}
-
-func (q *PCBQueue) IsEmpty() bool {
-	return len(q.items) == 0
-}
-
-func (q *PCBQueue) Length() int {
-	return len(q.items)
 }
 
 func consultarMemoria(pcb *PCB) bool {
@@ -536,10 +482,6 @@ func consultarMemoria(pcb *PCB) bool {
 
 }
 
-func (q *PCBQueue) EnqueueFront(pcb *PCB) {
-	q.items = append([]*PCB{pcb}, q.items...)
-}
-
 func finalizarProceso(pcb *PCB) {
 	slog.Info("Finalizando proceso", "PID", pcb.PID)
 
@@ -578,54 +520,6 @@ func finalizarProceso(pcb *PCB) {
 	}
 }
 
-func intentarInicializarSiguiente() {
-	if colaNew.IsEmpty() {
-		slog.Info("No hay procesos esperando en NEW")
-		return
-	}
-
-	sigo := true
-	for !colaNew.IsEmpty() && sigo {
-		siguiente := colaNew.Dequeue()
-		if consultarMemoria(siguiente) {
-			siguiente.CambiarEstado("READY")
-			colaReady.Enqueue(siguiente)
-			slog.Info("Proceso movido a READY", "PID", siguiente.PID)
-		} else {
-			// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
-			colaNew.EnqueueFront(siguiente)
-			sigo = false
-			slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
-		}
-	}
-}
-
-func (pcb *PCB) CambiarEstado(nuevoEstado string) {
-	now := time.Now().UnixMilli()
-
-	// Si no es la primera vez (es decir, tiene un estado anterior)
-	if pcb.LastStateChange != 0 {
-		duracion := float64(now - pcb.LastStateChange) // milisegundos
-		pcb.TimeMetrics[pcb.CurrentState] += duracion
-	}
-	slog.Info("Cambio de estado",
-		"PID", pcb.PID,
-		"estado_anterior", pcb.CurrentState,
-		"nuevo_estado", nuevoEstado,
-		"veces_en_estado_anterior", pcb.StateMetrics[pcb.CurrentState],
-		"tiempo_en_estado_anterior_ms", fmt.Sprintf("%.2f", pcb.TimeMetrics[pcb.CurrentState]),
-	)
-	// Actualiza métricas de estado
-	pcb.StateMetrics[nuevoEstado]++
-	pcb.CurrentState = nuevoEstado
-	pcb.LastStateChange = now
-}
-
-func existeDispositivo(nombre string) bool {
-	_, existe := dispositivosIO[nombre]
-	return existe
-}
-
 // Manejamos handshake de IO
 func handleIO(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Kernel: Recibimos un handshake de IO")
@@ -654,25 +548,111 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-/*func readInstructions(path string) ([]string, error) {
-	var instructions []string
+func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
+	processes[pid-1].CambiarEstado("READY")
+	colaReady.Enqueue(processes[pid-1])
+	if colaExec.IsEmpty() {
+		colaReady.Dequeue()
+		ejecutarProceso(processes[pid-1].PID, processes[pid-1].ProgramCounter)
+	}
+	colaBloqueadosIO[nombreIO].Dequeue()
+	if !colaBloqueadosIO[nombreIO].IsEmpty() {
+		manejarIO(colaBloqueadosIO[nombreIO].Peek().PID, nombreIO, colaBloqueadosIO[nombreIO].Peek().time)
+	}
+	resp.Body.Close()
+}
 
-	file, err := os.Open(path)
+func manejarIO(pid int, nombreIO string, tiempo int) {
+	dispositivosIO[nombreIO].State = "OCUPADO"
+	ip := dispositivosIO[nombreIO].Ip
+	puerto := dispositivosIO[nombreIO].Port
+	jsonReq, err := json.Marshal(map[string]interface{}{"time": tiempo, "pid": pid})
 	if err != nil {
-		return nil, err
+		slog.Error("Error al serializar JSON para IO", "PID", pid, "error", err)
+		return
 	}
-	defer file.Close()
-	//El scanner lee el archivo línea por línea
-	scanner := bufio.NewScanner(file)
-	//Por cada línea del archivo
-	for scanner.Scan() {
-		//Quita los espacios de alrededor y copia la línea
-		row := strings.TrimSpace(scanner.Text())
-		if row != "" {
-			//Suma la instrucción al array de instrucciones
-			instructions = append(instructions, row)
-		}
+	url := fmt.Sprintf("http://%s:%d/io", ip, puerto)
+	resp, err := http.Post(url, "application/json; charset=utf-8", bytes.NewBuffer(jsonReq))
+	if err != nil {
+		slog.Error("Error al hacer POST to IO: ", "PID", pid, "error", err)
+		return
+	}
+	defer manejarRespuestaDeIo(pid, nombreIO, resp)
+}
+
+// --------------------------------------------------------------------------
+// MAIN
+func main() {
+	logFile, err := os.OpenFile("kernel.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		panic("Cannot open log file: " + err.Error())
+	}
+	defer logFile.Close()
+	// Crear un handler que escriba en el archivo
+	handler := slog.NewTextHandler(logFile, &slog.HandlerOptions{
+		Level: slog.LevelInfo, // Puedes cambiar a LevelDebug, etc.
+	})
+	// Establecer el logger por defecto con el handler creado
+	logger := slog.New(handler)
+	slog.SetDefault(logger)
+
+	// Recibimos config
+	conf, err := LoadConfig("config.json")
+	if err != nil {
+		slog.Error("Error loading config", "error", err)
+		return
+	}
+	configKer = conf
+
+	// Establecemos log level
+	slog.SetLogLoggerLevel(getLogLevel(configKer))
+
+	// Syscall INIT_PROC
+	//http.HandleFunc("/createProcess", handleCreateProcess)
+
+	http.HandleFunc("/syscall/", handleSyscall)
+
+	// Interno para debugging/testing
+	http.HandleFunc("/schedule", handleSchedule)
+
+	// Manejar handshake de IO
+	http.HandleFunc("/handlePeticion", handleIO)
+
+	//Leemos argumentos iniciales
+	initialFilename := os.Args[1]
+	initialSize, err := strconv.Atoi(os.Args[2])
+	if err != nil {
+		slog.Error("Tamaño inválido:", "tamanio", os.Args[2])
+		return
 	}
 
-	return instructions, scanner.Err()
-}*/
+	dispositivosIO = map[string]*DispositivoIO{}
+	colaBloqueadosIO = make(map[string]*IoReqQueue)
+
+	// Iniciamos el servidor
+	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
+	go func() {
+		err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
+		if err != nil {
+			slog.Error("Error al iniciar el servidor de Kernel", "error", err)
+		}
+	}()
+	//err = http.ListenAndServe(":"+strconv.Itoa(configKer.Port_kernel), nil)
+	slog.Info("Servidor de Kernel iniciado", "puerto", strconv.Itoa(configKer.Port_kernel))
+
+	fmt.Scanln()
+
+	//Creación de Proceso Inicial
+	initialPCB := createProcess(initialFilename, initialSize)
+	slog.Info("Creando proceso inicial", "PCB Inicial", initialPCB)
+
+	if consultarMemoria(initialPCB) {
+		initialPCB.CambiarEstado("READY")
+		colaReady.Enqueue(initialPCB)
+		siguiente := colaReady.Dequeue()
+		slog.Info("Cantidad de registros en ColaReady desp", "cant", colaReady.Length())
+		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
+		fmt.Scanln()
+	}
+
+}
