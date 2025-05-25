@@ -9,6 +9,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
+	"path/filepath"
 )
 
 // Estructura para procesos en memoria
@@ -133,24 +135,57 @@ func dumpMemory(w http.ResponseWriter, r *http.Request) {
 	pid, err := strconv.Atoi(pidStr)
 	if err != nil {
 		http.Error(w, "PID inválido", http.StatusBadRequest)
-		slog.Error("ID inválido")
+		slog.Error("PID inválido", "valor", pidStr)
 		return
 	}
 
 	proceso, ok := procesos[pid]
 	if !ok {
 		http.Error(w, "Proceso no encontrado", http.StatusNotFound)
-		slog.Error("Proceso no encontrado")
+		slog.Error("Proceso no encontrado", "PID", pid)
 		return
 	}
 
 	slog.Info("DUMP_MEMORY solicitado", "PID", pid, "Tamaño", proceso.Tamano)
+	var buffer strings.Builder
 	for i, linea := range proceso.Codigo {
 		slog.Debug("Instrucción", "PID", pid, "Índice", i, "Código", linea)
+		buffer.WriteString(fmt.Sprintf("[%d] %s\n", i, linea))
+	}
+
+	err = realizarDump(pid, []byte(buffer.String()), configMem.DumpPath)
+	if err != nil {
+		slog.Error("Error al guardar dump", "PID", pid, "error", err)
+		http.Error(w, "Error al guardar el dump", http.StatusInternalServerError)
+		return
 	}
 
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("Dump de memoria generado correctamente\n"))
+}
+
+func realizarDump(pid int, memoria []byte, pathDumps string) error {
+	err := os.MkdirAll(pathDumps, os.ModePerm)
+	if err != nil {
+		return fmt.Errorf("no se pudo crear directorio dump: %w", err)
+	}
+
+	timestamp := time.Now().Format("20060102-150405")
+	fileName := fmt.Sprintf("%d-%s.dmp", pid, timestamp)
+	fullPath := filepath.Join(pathDumps, fileName)
+
+	file, err := os.Create(fullPath)
+	if err != nil {
+		return fmt.Errorf("no se pudo crear archivo dump: %w", err)
+	}
+	defer file.Close()
+
+	_, err = file.Write(memoria)
+	if err != nil {
+		return fmt.Errorf("error al escribir en archivo dump: %w", err)
+	}
+
+	return nil
 }
 
 func cargarProcesoHandler(w http.ResponseWriter, r *http.Request) {
