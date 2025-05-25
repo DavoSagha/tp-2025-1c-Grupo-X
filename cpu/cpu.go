@@ -104,6 +104,7 @@ func main() {
 	slog.Info("Servidor de CPU iniciado", "puerto", 8003)
 	err := http.ListenAndServe(":8003", nil)
 	if err != nil {
+		Logger.Error("Error al iniciar el servidor de CPU", "error", err)
 		slog.Error("Error al iniciar el servidor de CPU", "error", err)
 	}
 }
@@ -113,18 +114,21 @@ func main() {
 func fetch(pid int, pc int) (string, error) {
 	resp, err := http.Get(fmt.Sprintf("http://localhost:8001/instruccion?pid=%d&indice=%d", pid, pc))
 	if err != nil {
+		slog.Error("error al hacer GET a memoria: %w", err)
 		Logger.Error("error al hacer GET a memoria: %w", err)
 		return "", fmt.Errorf("error al hacer GET a memoria: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		slog.Error("memoria devolvió status: %d", resp.StatusCode)
 		Logger.Error("memoria devolvió status: %d", resp.StatusCode)
 		return "", fmt.Errorf("memoria devolvió status: %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		slog.Error("Error leyendo cuerpo de respuesta", "error", err)
 		Logger.Error("Error leyendo cuerpo de respuesta", "error", err)
 		return "", fmt.Errorf("error leyendo cuerpo de respuesta: %w", err)
 	}
@@ -135,11 +139,13 @@ func fetch(pid int, pc int) (string, error) {
 
 	err = json.Unmarshal(body, &instruccionJSON)
 	if err != nil {
+		slog.Error("Error al parsear JSON de instrucción", "error", err)
 		Logger.Error("Error al parsear JSON de instrucción", "error", err)
 		return "", err
 	}
 
 	if instruccionJSON.Instruccion == "" {
+		slog.Error("Instrucción vacía obtenida de Memoria")
 		Logger.Error("Instrucción vacía obtenida de Memoria")
 		return "", fmt.Errorf("instrucción vacía")
 	}
@@ -150,6 +156,8 @@ func fetch(pid int, pc int) (string, error) {
 func decode(instruccion string) (*InstruccionDecodificada, error) {
 	partes := strings.Fields(instruccion)
 	if len(partes) == 0 {
+		slog.Error("instrucción vacía", "error", errors.New("instrucción vacía"))
+
 		Logger.Error("instrucción vacía", "error", errors.New("instrucción vacía"))
 		return nil, errors.New("instrucción vacía")
 	}
@@ -165,6 +173,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	switch inst.Tipo {
 	case "NOOP":
+		slog.Info("Ejecutando instrucción NOOP para PID %d", pcb.PID)
 		Logger.Info("Ejecutando instrucción NOOP para PID %d", pcb.PID)
 
 		// Esperamos un ciclo. Idealmente parametrizado, acá lo hacemos simbólicamente:
@@ -179,6 +188,8 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		if len(inst.Args) < 2 {
 			Logger.Error("WRITE mal formada")
+
+			slog.Error("WRITE mal formada")
 			return
 		}
 
@@ -186,6 +197,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		dirLogica, err := strconv.ParseUint(inst.Args[0], 10, 32)
 		if err != nil {
 			Logger.Error("WRITE: dirección inválida")
+			slog.Error("WRITE: dirección inválida")
 			return
 		}
 
@@ -195,9 +207,11 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		dirFisica, err := mmu.Traducir(pcb.PID, uint32(dirLogica))
 		if err != nil {
 			Logger.Error("Fallo en traducción de WRITE: %v", err)
+			slog.Error("Fallo en traducción de WRITE: %v", err)
 			return
 		}
 
+		slog.Info("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica)
 		Logger.Info("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica)
 
 		// Enviar a Memoria (si ya tenés cliente armado)
@@ -212,10 +226,12 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 	case "READ":
 		if len(inst.Args) < 2 {
 			Logger.Error("READ mal formada")
+			slog.Error("READ mal formada")
 			return
 		}
 		dirLogica, err := strconv.ParseUint(inst.Args[0], 10, 32)
 		if err != nil {
+			slog.Error("READ: dirección inválida")
 			Logger.Error("READ: dirección inválida")
 			return
 		}
@@ -223,8 +239,10 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		dirFisica, err := mmu.Traducir(pcb.PID, uint32(dirLogica))
 		if err != nil {
 			Logger.Error("Fallo en traducción de READ: %v", err)
+			slog.Error("Fallo en traducción de READ: %v", err)
 			return
 		}
+		slog.Info("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica)
 		Logger.Info("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica)
 		pcb.PC++
 
@@ -239,11 +257,13 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 	case "GOTO":
 		if len(inst.Args) < 1 {
 			Logger.Error("GOTO mal formado")
+			slog.Error("GOTO mal formado")
 			return
 		}
 
 		nuevoPC, err := strconv.Atoi(inst.Args[0])
 		if err != nil {
+			slog.Error("GOTO: valor de PC inválido")
 			Logger.Error("GOTO: valor de PC inválido")
 			return
 		}
@@ -253,6 +273,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	case "IO":
 		if len(inst.Args) < 2 {
+			Logger.Error("IO mal formada, se espera nombre y tiempo.")
 			slog.Error("IO mal formada, se espera nombre y tiempo.")
 			return
 		}
@@ -260,10 +281,12 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		dispositivo := inst.Args[0]
 		duracion, err := strconv.Atoi(inst.Args[1])
 		if err != nil {
+			Logger.Error("IO: duración inválida")
 			slog.Error("IO: duración inválida")
 			return
 		}
 
+		Logger.Info("Solicita operación de IO por ", "PID", pcb.PID, "dispositivo", dispositivo, "duracion", duracion)
 		slog.Info("Solicita operación de IO por ", "PID", pcb.PID, "dispositivo", dispositivo, "duracion", duracion)
 
 		payload := map[string]interface{}{
@@ -277,6 +300,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		err = hacerSyscall("IO", payload)
 		if err != nil {
+			Logger.Error("Fallo en syscall IO: ", "error", err)
 			slog.Error("Fallo en syscall IO: ", "error", err)
 			return
 		}
@@ -287,6 +311,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	case "INIT_PROC":
 		if len(inst.Args) < 2 {
+			Logger.Error("INIT_PROC mal formada")
 			slog.Error("INIT_PROC mal formada")
 			return
 		}
@@ -294,10 +319,12 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		archivo := inst.Args[0]
 		tamanio, err := strconv.Atoi(inst.Args[1])
 		if err != nil {
+			Logger.Error("Error al parsear tamaño en INIT_PROC: ", "error", err)
 			slog.Error("Error al parsear tamaño en INIT_PROC: ", "error", err)
 			return
 		}
 
+		Logger.Info("Solicita INIT_PROC: ", "PID", pcb.PID, "archivo", archivo, "tamanio", tamanio)
 		slog.Info("Solicita INIT_PROC: ", "PID", pcb.PID, "archivo", archivo, "tamanio", tamanio)
 
 		payload := map[string]interface{}{
@@ -311,10 +338,12 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		err = hacerSyscall("INIT_PROC", payload)
 		if err != nil {
+			Logger.Error("Error al enviar INIT_PROC al Kernel", "Error", err)
 			slog.Error("Error al enviar INIT_PROC al Kernel", "Error", err)
 			return
 		} else {
 			slog.Info("INIT_PROC syscall enviada correctamente")
+			Logger.Info("INIT_PROC syscall enviada correctamente")
 		}
 
 		pcb.PC++
@@ -331,6 +360,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		err := hacerSyscall("DUMP_MEMORY", payload)
 		if err != nil {
+			slog.Error("Error al enviar DUMP_MEMORY al Kernel: %v", err)
 			Logger.Error("Error al enviar DUMP_MEMORY al Kernel: %v", err)
 			return
 		}
@@ -339,6 +369,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	case "EXIT":
 		Logger.Info("PID %d ejecuta EXIT", pcb.PID)
+		slog.Info("PID %d ejecuta EXIT", pcb.PID)
 
 		payload := map[string]interface{}{
 			"pid":    pcb.PID,
@@ -348,17 +379,21 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		err := hacerSyscall("EXIT", payload)
 		if err != nil {
 			Logger.Error("Error al enviar EXIT al Kernel: %v", err)
+			slog.Error("Error al enviar EXIT al Kernel: %v", err)
+
 			return
 		}
 
 		// No incrementamos el PC porque el proceso termina
 		Logger.Info("PID %d finalizado correctamente", pcb.PID)
+		slog.Info("PID %d finalizado correctamente", pcb.PID)
 
 		proceso.TERMINADO = true
 		return // salís del ciclo de ejecución (si estás en un loop)
 
 	default:
 		Logger.Error("Instrucción desconocida", "error", errors.New("Instrucción desconocida"))
+		slog.Error("Instrucción desconocida", "error", errors.New("Instrucción desconocida"))
 	}
 }
 
@@ -367,6 +402,7 @@ func hacerSyscall(endpoint string, payload any) error {
 	data, _ := json.Marshal(payload)
 	url := "http://127.0.0.1:8002/syscall/" + endpoint
 	slog.Info("Enviando syscall", "URL", url)
+	Logger.Info("Enviando syscall", "URL", url)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(data)) //Agregar Valores del Config
 	if err != nil {
 		return err
@@ -487,10 +523,12 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 
 	if err := json.NewDecoder(r.Body).Decode(&proceso); err != nil {
 		slog.Error("Error al recibir proceso", "error", err)
+		Logger.Error("Error al recibir proceso", "error", err)
 		http.Error(w, "Error en formato de proceso", http.StatusBadRequest)
 		return
 	}
 	slog.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
+	Logger.Info("Proceso recibido", "PID", proceso.PID, "PC", proceso.PC)
 
 	proceso.TERMINADO = false
 	go cicloDeInstruccion()
@@ -504,16 +542,21 @@ var mmu = new(MMU)
 
 func cicloDeInstruccion() {
 	slog.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
+	Logger.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
+
 	for {
 		instruccion, err := fetch(proceso.PID, proceso.PC)
 		if err != nil {
+			Logger.Error("Fetch falló", "error", err)
 			slog.Error("Fetch falló", "error", err)
 			return
 		}
+		Logger.Info("Instrucción obtenida", "PC", proceso.PC, "instruccion", instruccion)
 		slog.Info("Instrucción obtenida", "PC", proceso.PC, "instruccion", instruccion)
 
 		instDecod, err := decode(instruccion)
 		if err != nil {
+			Logger.Error("Falló el decode de la instrucción", "error", err)
 			slog.Error("Falló el decode de la instrucción", "error", err)
 			return
 		}
@@ -521,6 +564,7 @@ func cicloDeInstruccion() {
 		execute(instDecod, &proceso, mmu)
 
 		if proceso.TERMINADO {
+			Logger.Info("Proceso terminado", "PID", proceso.PID)
 			slog.Info("Proceso terminado", "PID", proceso.PID)
 			return
 		}
@@ -528,6 +572,8 @@ func cicloDeInstruccion() {
 }
 
 func handleInterrupt(w http.ResponseWriter, r *http.Request) {
+
+	Logger.Info("Interrupción recibida")
 	slog.Info("Interrupción recibida")
 	w.Write([]byte("CPU: Interrupción procesada"))
 }
