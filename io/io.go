@@ -76,7 +76,7 @@ type RequestFromKernel struct {
 
 func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// Verificamos que el metodo de request is POST
-	slog.Info("Entre al post de IO")
+
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		slog.Error("Error al recibir una peticion de Kernel", "error", http.StatusMethodNotAllowed)
@@ -100,13 +100,14 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 		slog.Error("Error unmarshaling JSON", "error", http.StatusBadRequest)
 		return
 	}
+	slog.Info(fmt.Sprintf("Inicio de IO - Tiempo: %d", data.Time))
 
 	// Iniciamos un usleep
 	time.Sleep(time.Duration(data.Time * 1000000000))
 
 	// Enviamos la respuesta
-	slog.Info("Termina el bloqueo por IO")
-	responseMessage := fmt.Sprintf("Request was realized successfully")
+	slog.Info("Fin de IO")
+	responseMessage := "Request was realized successfully"
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(responseMessage))
 }
