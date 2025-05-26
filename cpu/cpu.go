@@ -77,7 +77,7 @@ func hacerSyscall(endpoint string, payload any) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Kernel respondió con error: %s", resp.Status)
+		return fmt.Errorf("kernel respondió con error: %s", resp.Status)
 	}
 	return nil
 }
@@ -206,11 +206,12 @@ func cicloDeInstruccion() {
 			return
 		}
 
+		proceso.TERMINADO = false
 		execute(instDecod, &proceso, mmu)
 
 		if proceso.TERMINADO {
-			Logger.Info("Proceso terminado", "PID", proceso.PID)
-			slog.Info("Proceso terminado", "PID", proceso.PID)
+			Logger.Info("Proceso terminado localmente", "PID", proceso.PID)
+			slog.Info("Proceso terminado localmente", "PID", proceso.PID)
 			return
 		}
 	}
@@ -226,15 +227,15 @@ func handleInterrupt(w http.ResponseWriter, r *http.Request) {
 func fetch(pid int, pc int) (string, error) {
 	resp, err := http.Get(fmt.Sprintf("http://localhost:8001/instruccion?pid=%d&indice=%d", pid, pc))
 	if err != nil {
-		slog.Error("error al hacer GET a memoria: %w", err)
-		Logger.Error("error al hacer GET a memoria: %w", err)
+		slog.Error("error al hacer GET a memoria: ", "error", err)
+		Logger.Error("error al hacer GET a memoria: ", "error", err)
 		return "", fmt.Errorf("error al hacer GET a memoria: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		slog.Error("memoria devolvió status: %d", resp.StatusCode)
-		Logger.Error("memoria devolvió status: %d", resp.StatusCode)
+		slog.Error(fmt.Sprintf("memoria devolvió status: %d", resp.StatusCode))
+		Logger.Error(fmt.Sprintf("memoria devolvió status: %d", resp.StatusCode))
 		return "", fmt.Errorf("memoria devolvió status: %d", resp.StatusCode)
 	}
 
@@ -283,8 +284,8 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	switch inst.Tipo {
 	case "NOOP":
-		slog.Info("Ejecutando instrucción NOOP para PID %d", pcb.PID)
-		Logger.Info("Ejecutando instrucción NOOP para PID %d", pcb.PID)
+		slog.Info(fmt.Sprintf("Ejecutando instrucción NOOP para PID %d", pcb.PID))
+		Logger.Info(fmt.Sprintf("Ejecutando instrucción NOOP para PID %d", pcb.PID))
 
 		// Esperamos un ciclo. Idealmente parametrizado, acá lo hacemos simbólicamente:
 		time.Sleep(time.Millisecond * time.Duration(configM.CicloCpuMs)) // simulamos 1 ciclo = 100ms (configurable)
@@ -316,13 +317,13 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		// Traducción a dirección física
 		dirFisica, err := mmu.Traducir(pcb.PID, uint32(dirLogica))
 		if err != nil {
-			Logger.Error("Fallo en traducción de WRITE: %v", err)
-			slog.Error("Fallo en traducción de WRITE: %v", err)
+			Logger.Error(fmt.Sprintf("Fallo en traducción de WRITE: %v", err))
+			slog.Error(fmt.Sprintf("Fallo en traducción de WRITE: %v", err))
 			return
 		}
 
-		slog.Info("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica)
-		Logger.Info("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica)
+		slog.Info(fmt.Sprintf("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica))
+		Logger.Info(fmt.Sprintf("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica))
 
 		// Enviar a Memoria (si ya tenés cliente armado)
 		/*err = memoria.Write(dirFisica, dato)
@@ -352,8 +353,8 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			slog.Error("Fallo en traducción de READ: %v", err)
 			return
 		}
-		slog.Info("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica)
-		Logger.Info("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica)
+		slog.Info(fmt.Sprintf("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica))
+		Logger.Info(fmt.Sprintf("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica))
 		pcb.PC++
 
 		/* //Para que la CPU realmente obtenga los datos, agregás esto. Pero deberia tener MemoriaClient.
@@ -470,16 +471,16 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		err := hacerSyscall("DUMP_MEMORY", payload)
 		if err != nil {
-			slog.Error("Error al enviar DUMP_MEMORY al Kernel: %v", err)
-			Logger.Error("Error al enviar DUMP_MEMORY al Kernel: %v", err)
+			slog.Error(fmt.Sprintf("Error al enviar DUMP_MEMORY al Kernel: %v", err))
+			Logger.Error(fmt.Sprintf("Error al enviar DUMP_MEMORY al Kernel: %v", err))
 			return
 		}
 
 		pcb.PC++
 
 	case "EXIT":
-		Logger.Info("PID %d ejecuta EXIT", pcb.PID)
-		slog.Info("PID %d ejecuta EXIT", pcb.PID)
+		Logger.Info(fmt.Sprintf("PID %d ejecuta EXIT", pcb.PID))
+		slog.Info(fmt.Sprintf("PID %d ejecuta EXIT", pcb.PID))
 
 		payload := map[string]interface{}{
 			"pid":    pcb.PID,
@@ -488,8 +489,8 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		err := hacerSyscall("EXIT", payload)
 		if err != nil {
-			Logger.Error("Error al enviar EXIT al Kernel: %v", err)
-			slog.Error("Error al enviar EXIT al Kernel: %v", err)
+			Logger.Error(fmt.Sprintf("Error al enviar EXIT al Kernel: %v", err))
+			slog.Error(fmt.Sprintf("Error al enviar EXIT al Kernel: %v", err))
 
 			return
 		}

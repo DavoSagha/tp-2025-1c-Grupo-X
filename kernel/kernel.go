@@ -338,7 +338,6 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		slog.Info(fmt.Sprintf("## %d - Bloqueado por IO: %s", syscall.PID, nombreDispositivo))
 		//slog.Info("Encolado en cola de bloqueados del dispositvo "+nombreDispositivo, "PID", syscall.PID)
 		slog.Info("Datos del dispositivo ", "estado", dispositivosIO[nombreDispositivo])
-		slog.Info("Cantidad de registros en ColaReady antes", "cant", colaReady.Length())
 		siguiente := colaReady.Dequeue()
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 
@@ -437,9 +436,7 @@ func realizarDump(pid int) {
 	processes[pid-1].CambiarEstado("READY")
 	processes[pid-1].ProgramCounter++
 	colaReady.Enqueue(processes[pid-1])
-	slog.Info("Cantidad de registros en ColaReady antes", "cant", colaReady.Length())
 	siguiente := colaReady.Dequeue()
-	slog.Info("Cantidad de registros en ColaReady desp", "cant", colaReady.Length())
 	ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 }
 
@@ -519,9 +516,7 @@ func finalizarProceso(pcb *PCB) {
 		intentarInicializarSiguiente()
 	}
 	if !colaReady.IsEmpty() {
-		slog.Info("Cantidad de registros en ColaReady antes", "cant", colaReady.Length())
 		siguiente := colaReady.Dequeue()
-		slog.Info("Cantidad de registros en ColaReady desp", "cant", colaReady.Length())
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 	}
 }
@@ -555,6 +550,7 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 }
 
 func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
+	slog.Info("Entre a la respuesta")
 	processes[pid-1].CambiarEstado("READY")
 	colaReady.Enqueue(processes[pid-1])
 	if colaExec.IsEmpty() {
@@ -577,12 +573,14 @@ func manejarIO(pid int, nombreIO string, tiempo int) {
 		slog.Error("Error al serializar JSON para IO", "PID", pid, "error", err)
 		return
 	}
+	slog.Info("Previo mandar POST a IO")
 	url := fmt.Sprintf("http://%s:%d/io", ip, puerto)
 	resp, err := http.Post(url, "application/json; charset=utf-8", bytes.NewBuffer(jsonReq))
 	if err != nil {
 		slog.Error("Error al hacer POST to IO: ", "PID", pid, "error", err)
 		return
 	}
+	slog.Info("Despues mandar POST a IO")
 	defer manejarRespuestaDeIo(pid, nombreIO, resp)
 }
 
@@ -656,7 +654,6 @@ func main() {
 		initialPCB.CambiarEstado("READY")
 		colaReady.Enqueue(initialPCB)
 		siguiente := colaReady.Dequeue()
-		slog.Info("Cantidad de registros en ColaReady desp", "cant", colaReady.Length())
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 		fmt.Scanln()
 	}
