@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"sort"
 )
 
 // VARIABLES GLOBALES
@@ -37,9 +38,9 @@ type Config struct {
 	Ip_cpu                  string  `json:"ip_cpu"`
 	Port_cpu                int     `json:"port_cpu"`
 	Scheduler_algorithm     string  `json:"scheduler_algorithm"`
-	Alpha                   float32 `json:"alpha"`
+	Alpha                   float64 `json:"alpha"`
 	Ready_ingress_algorithm string  `json:"ready_ingress_algorithm"`
-	Initial_estimate        int     `json:"initial_estimate"`
+	Initial_estimate        float64     `json:"initial_estimate"`
 	Suspension_time         int     `json:"suspension_time"`
 	Log_level               string  `json:"log_level"`
 }
@@ -91,7 +92,9 @@ type PCB struct {
 	StateMetrics     map[string]int     //Listado de estados y cuántas veces pasó el proceso por ellos
 	TimeMetrics      map[string]float64 //Listado de estados y cuánto tiempo en ms permaneció el proceso en ellos
 	LastStateChange  int64              //El momento del último cambio de estado, usado para medir cuanto tiempo estuve en el estado
+	InitialBurst 	 int64				// Ráfaga inicial calculada al entrar en EXEC para SJF
 	BurstEstimate    float64            // Estimación de Ráfaga para SJF
+	LastBurst		 float64			// Última ráfaga real para SJF
 	ProgramCounter   int                // Index actual de Instrucción
 	Filename         string             // Ruta al archivo de Pseudocódigo que extraemos del request
 	MemorySize       int                // Cantidad de páginas requeridas en memoria que extraemos del request
@@ -171,6 +174,10 @@ func crearProcesoYEncolar(pid int, nombre string, tamanio int) {
 		colaNew.Dequeue()
 		createdPCB.CambiarEstado("READY")
 		colaReady.Enqueue(createdPCB)
+		if configKer.Scheduler_algorithm != "FIFO" {
+			slog.Info("Proceso en READY", "PID", createdPCB.PID, "BurstEstimate", createdPCB.BurstEstimate)
+			ordenarReadyPorRafaga()
+		}
 	}
 }
 
@@ -183,7 +190,7 @@ func createProcess(filename string, size int) *PCB {
 		LastStateChange:  0,
 		StateMetrics:     make(map[string]int),
 		TimeMetrics:      make(map[string]float64),
-		BurstEstimate:    0,
+		BurstEstimate:    configKer.Initial_estimate,
 		ProgramCounter:   0,
 		Filename:         filename,
 		MemorySize:       size,
@@ -243,17 +250,24 @@ func intentarInicializarSiguiente() {
 		if configKer.Ready_ingress_algorithm == "FIFO" {
 			siguiente = colaNew.Dequeue()
 		} else {
+			minIndex := 0
 			siguiente = colaNew.items[0]
-			for _, p := range colaNew.items[1:] {
+			for i, p := range colaNew.items[1:] {
 				if p.MemorySize < siguiente.MemorySize {
 					siguiente = p
+					minIndex = i
 				}
 			}
+			colaNew.items = append(colaNew.items[:minIndex], colaNew.items[minIndex+1:]...)
 		}
 
 		if consultarMemoria(siguiente) {
 			siguiente.CambiarEstado("READY")
 			colaReady.Enqueue(siguiente)
+			if configKer.Scheduler_algorithm != "FIFO" {
+				slog.Info("Proceso en READY", "PID", siguiente.PID, "BurstEstimate", siguiente.BurstEstimate)
+				ordenarReadyPorRafaga()
+			}
 			slog.Info("Proceso movido a READY", "PID", siguiente.PID)
 		} else {
 			// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
@@ -341,7 +355,9 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		processes[syscall.PID-1].ProgramCounter = pc + 1 //Actualizo ProgramCounter
-
+		if configKer.Scheduler_algorithm != "FIFO" {
+			calcularEstimacionRafaga(processes[syscall.PID-1])
+		}
 		processes[syscall.PID-1].CambiarEstado("BLOCKED")
 		if colaBloqueadosIO[nombreDispositivo] == nil {
 			colaBloqueadosIO[nombreDispositivo] = NewIoqueue()
@@ -426,6 +442,7 @@ func ejecutarProceso(pid int, pc int) {
 	}
 	processes[pid-1].CambiarEstado("EXEC")
 	colaExec.Enqueue(processes[pid-1])
+	processes[pid-1].InitialBurst = time.Now().UnixMilli()
 	slog.Info("Enviado correctamente a CPU", "PID", pid)
 
 }
@@ -433,6 +450,9 @@ func ejecutarProceso(pid int, pc int) {
 func realizarDump(pid int) {
 
 	colaExec.Dequeue()
+	if configKer.Scheduler_algorithm != "FIFO" {
+		calcularEstimacionRafaga(processes[pid-1])
+	}
 	processes[pid-1].CambiarEstado("BLOCKED")
 	colaBlocked.Enqueue(processes[pid-1])
 
@@ -449,6 +469,10 @@ func realizarDump(pid int) {
 	processes[pid-1].CambiarEstado("READY")
 	processes[pid-1].ProgramCounter++
 	colaReady.Enqueue(processes[pid-1])
+	if configKer.Scheduler_algorithm != "FIFO" {
+		slog.Info("Proceso en READY", "PID", processes[pid-1].PID, "BurstEstimate", processes[pid-1].BurstEstimate)
+		ordenarReadyPorRafaga()
+	}
 	siguiente := colaReady.Dequeue()
 	ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 }
@@ -516,6 +540,7 @@ func finalizarProceso(pcb *PCB) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		pcb.CambiarEstado("EXIT")
 		colaExit.Enqueue(pcb)
+		pcb.LastBurst = float64(time.Now().UnixMilli() - pcb.InitialBurst)
 		slog.Info("Proceso finalizado",
 			"PID", pcb.PID,
 			"Métricas de Estados", pcb.StateMetrics,
@@ -562,10 +587,33 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+//Ordenar READY por ráfaga para SJF
+func ordenarReadyPorRafaga() {
+    sort.Slice(colaReady.items, func(i, j int) bool {
+        return colaReady.items[i].BurstEstimate < colaReady.items[j].BurstEstimate
+    })
+}
+
+func calcularEstimacionRafaga(pcb *PCB) {
+	now := time.Now().UnixMilli()
+	pcb.LastBurst = float64(now - pcb.InitialBurst)
+	pcb.BurstEstimate = configKer.Alpha*pcb.LastBurst + (1-configKer.Alpha)*pcb.BurstEstimate
+	slog.Info("Nueva estimación de ráfaga",
+		"PID", pcb.PID,
+		"Ráfaga real", pcb.LastBurst,
+		"Resultado Estimación", pcb.BurstEstimate,
+	)
+}
+
+
 func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
 	slog.Info("Entre a la respuesta")
 	processes[pid-1].CambiarEstado("READY")
 	colaReady.Enqueue(processes[pid-1])
+	if configKer.Scheduler_algorithm != "FIFO" {
+		slog.Info("Proceso en READY", "PID", processes[pid-1].PID, "BurstEstimate", processes[pid-1].BurstEstimate)
+		ordenarReadyPorRafaga()
+	}
 	if colaExec.IsEmpty() {
 		colaReady.Dequeue()
 		ejecutarProceso(processes[pid-1].PID, processes[pid-1].ProgramCounter)
