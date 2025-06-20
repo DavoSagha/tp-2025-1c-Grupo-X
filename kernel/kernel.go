@@ -15,7 +15,7 @@ import (
 
 // VARIABLES GLOBALES
 // var logger *slog.Logger
-var colaBloqueadosIO map[string]*IoReqQueue
+var colaBloqueadosIO map[string]*IoReqFromCpuQueue
 var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
 var configKer Config
 var processes []*PCB
@@ -109,23 +109,25 @@ type DispositivoIO struct {
 	Port  int
 }
 
-type RequestFromIO struct {
+type HandshakeReqFromIo struct {
 	Name    string `json:"name"`
 	Ip_io   string `json:"ip_io"`
 	Port_io int    `json:"port_io"`
 }
-type IoReq struct {
+
+type IoReqFromCpu struct {
 	PID  int
 	time int
 }
-type IoReqQueue struct {
-	items []*IoReq
+
+type IoReqFromCpuQueue struct {
+	items []*IoReqFromCpu
 }
 
-func (q *IoReqQueue) Enqueue(ioReq *IoReq) {
-	q.items = append(q.items, ioReq)
+func (q *IoReqFromCpuQueue) Enqueue(IoReqFromCpu *IoReqFromCpu) {
+	q.items = append(q.items, IoReqFromCpu)
 }
-func (q *IoReqQueue) Dequeue() *IoReq {
+func (q *IoReqFromCpuQueue) Dequeue() *IoReqFromCpu {
 	if len(q.items) == 0 {
 		return nil
 	}
@@ -133,22 +135,22 @@ func (q *IoReqQueue) Dequeue() *IoReq {
 	q.items = q.items[1:]
 	return first
 }
-func (q *IoReqQueue) Peek() *IoReq {
+func (q *IoReqFromCpuQueue) Peek() *IoReqFromCpu {
 	if len(q.items) == 0 {
 		return nil
 	}
 	return q.items[0]
 }
-func (q *IoReqQueue) IsEmpty() bool {
+func (q *IoReqFromCpuQueue) IsEmpty() bool {
 	return len(q.items) == 0
 }
-func (q *IoReqQueue) Length() int {
+func (q *IoReqFromCpuQueue) Length() int {
 	return len(q.items)
 }
 
 // Crea una nueva cola de peticiones de IO
-func NewIoqueue() *IoReqQueue {
-	return &IoReqQueue{items: []*IoReq{}}
+func NewIoqueue() *IoReqFromCpuQueue {
+	return &IoReqFromCpuQueue{items: []*IoReqFromCpu{}}
 }
 
 type PCBQueue struct {
@@ -333,7 +335,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		if colaBloqueadosIO[nombreDispositivo] == nil {
 			colaBloqueadosIO[nombreDispositivo] = NewIoqueue()
 		}
-		colaBloqueadosIO[nombreDispositivo].Enqueue(&IoReq{PID: syscall.PID, time: t})
+		colaBloqueadosIO[nombreDispositivo].Enqueue(&IoReqFromCpu{PID: syscall.PID, time: t})
 
 		slog.Info(fmt.Sprintf("## %d - Bloqueado por IO: %s", syscall.PID, nombreDispositivo))
 		//slog.Info("Encolado en cola de bloqueados del dispositvo "+nombreDispositivo, "PID", syscall.PID)
@@ -526,7 +528,7 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Kernel: Recibimos un handshake de IO")
 
 	decoder := json.NewDecoder(r.Body)
-	var data RequestFromIO
+	var data HandshakeReqFromIo
 	err := decoder.Decode(&data)
 	if err != nil {
 		slog.Error("Kernel: Error al recibir el handshake de IO", "error", err)
@@ -631,7 +633,7 @@ func main() {
 	}
 
 	dispositivosIO = map[string]*DispositivoIO{}
-	colaBloqueadosIO = make(map[string]*IoReqQueue)
+	colaBloqueadosIO = make(map[string]*IoReqFromCpuQueue)
 
 	// Iniciamos el servidor
 	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
