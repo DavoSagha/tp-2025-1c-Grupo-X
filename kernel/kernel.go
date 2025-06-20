@@ -238,8 +238,19 @@ func intentarInicializarSiguiente() {
 	}
 
 	sigo := true
+	var siguiente *PCB
 	for !colaNew.IsEmpty() && sigo {
-		siguiente := colaNew.Dequeue()
+		if configKer.Ready_ingress_algorithm == "FIFO" {
+			siguiente = colaNew.Dequeue()
+		} else {
+			siguiente = colaNew.items[0]
+			for _, p := range colaNew.items[1:] {
+				if p.MemorySize < siguiente.MemorySize {
+					siguiente = p
+				}
+			}
+		}
+
 		if consultarMemoria(siguiente) {
 			siguiente.CambiarEstado("READY")
 			colaReady.Enqueue(siguiente)
