@@ -11,5 +11,6 @@
     "cache_replacement": "CLOCK",
     "cache_delay": 10,
     "log_level": "DEBUG",
-    "ciclo_cpu_ms": 100
+    "ciclo_cpu_ms": 100,
+    "page_size": 64
 }
