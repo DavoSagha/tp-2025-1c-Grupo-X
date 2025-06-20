@@ -8,10 +8,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"sort"
 )
 
 // VARIABLES GLOBALES
@@ -40,7 +40,7 @@ type Config struct {
 	Scheduler_algorithm     string  `json:"scheduler_algorithm"`
 	Alpha                   float64 `json:"alpha"`
 	Ready_ingress_algorithm string  `json:"ready_ingress_algorithm"`
-	Initial_estimate        float64     `json:"initial_estimate"`
+	Initial_estimate        float64 `json:"initial_estimate"`
 	Suspension_time         int     `json:"suspension_time"`
 	Log_level               string  `json:"log_level"`
 }
@@ -92,9 +92,9 @@ type PCB struct {
 	StateMetrics     map[string]int     //Listado de estados y cuántas veces pasó el proceso por ellos
 	TimeMetrics      map[string]float64 //Listado de estados y cuánto tiempo en ms permaneció el proceso en ellos
 	LastStateChange  int64              //El momento del último cambio de estado, usado para medir cuanto tiempo estuve en el estado
-	InitialBurst 	 int64				// Ráfaga inicial calculada al entrar en EXEC para SJF
+	InitialBurst     int64              // Ráfaga inicial calculada al entrar en EXEC para SJF
 	BurstEstimate    float64            // Estimación de Ráfaga para SJF
-	LastBurst		 float64			// Última ráfaga real para SJF
+	LastBurst        float64            // Última ráfaga real para SJF
 	ProgramCounter   int                // Index actual de Instrucción
 	Filename         string             // Ruta al archivo de Pseudocódigo que extraemos del request
 	MemorySize       int                // Cantidad de páginas requeridas en memoria que extraemos del request
@@ -366,10 +366,11 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 
 		slog.Info(fmt.Sprintf("## %d - Bloqueado por IO: %s", syscall.PID, nombreDispositivo))
 		//slog.Info("Encolado en cola de bloqueados del dispositvo "+nombreDispositivo, "PID", syscall.PID)
-		slog.Info("Datos del dispositivo ", "estado", dispositivosIO[nombreDispositivo])
-		siguiente := colaReady.Dequeue()
-		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
-
+		slog.Info("Datos del dispositivo ", "dispositivo", dispositivosIO[nombreDispositivo].Name, " estado", dispositivosIO[nombreDispositivo].State)
+		if !colaReady.IsEmpty() {
+			siguiente := colaReady.Dequeue()
+			ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
+		}
 		if dispositivosIO[nombreDispositivo].State == "DISPONIBLE" {
 			manejarIO(syscall.PID, nombreDispositivo, t)
 		}
@@ -455,6 +456,10 @@ func realizarDump(pid int) {
 	}
 	processes[pid-1].CambiarEstado("BLOCKED")
 	colaBlocked.Enqueue(processes[pid-1])
+	if !colaReady.IsEmpty() {
+		siguiente := colaReady.Dequeue()
+		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
+	}
 
 	url := fmt.Sprintf("http://%s:%d/dump_memory?pid=%d", configKer.Ip_memory, configKer.Port_memory, pid)
 	resp, err := http.Get(url)
@@ -473,8 +478,10 @@ func realizarDump(pid int) {
 		slog.Info("Proceso en READY", "PID", processes[pid-1].PID, "BurstEstimate", processes[pid-1].BurstEstimate)
 		ordenarReadyPorRafaga()
 	}
-	siguiente := colaReady.Dequeue()
-	ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
+	if colaExec.IsEmpty() { //Esto hay que cambiarlo para que opere con varias CPUs, como una función hay CPUS libres
+		siguiente := colaReady.Dequeue()
+		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
+	}
 }
 
 func consultarMemoria(pcb *PCB) bool {
@@ -587,11 +594,11 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-//Ordenar READY por ráfaga para SJF
+// Ordenar READY por ráfaga para SJF
 func ordenarReadyPorRafaga() {
-    sort.Slice(colaReady.items, func(i, j int) bool {
-        return colaReady.items[i].BurstEstimate < colaReady.items[j].BurstEstimate
-    })
+	sort.Slice(colaReady.items, func(i, j int) bool {
+		return colaReady.items[i].BurstEstimate < colaReady.items[j].BurstEstimate
+	})
 }
 
 func calcularEstimacionRafaga(pcb *PCB) {
@@ -604,7 +611,6 @@ func calcularEstimacionRafaga(pcb *PCB) {
 		"Resultado Estimación", pcb.BurstEstimate,
 	)
 }
-
 
 func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
 	slog.Info("Entre a la respuesta")
