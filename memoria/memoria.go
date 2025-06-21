@@ -286,6 +286,8 @@ func (gm *GestorMemoria) InicializarProceso(pid int, script string) (*Proceso, e
 		return nil, fmt.Errorf("archivo no encontrado: %w", err)
 	}
 
+	gm.Procesos[pid] = proceso
+
 	return proceso, nil
 }
 
@@ -784,8 +786,10 @@ func (gm *GestorMemoria) HandlerInicializar(w http.ResponseWriter, r *http.Reque
 
 func (gm *GestorMemoria) HandlerLeerInstruccion(w http.ResponseWriter, r *http.Request) {
 	pidStr := r.URL.Query().Get("pid")
-	pidPC := r.URL.Query().Get("pc")
+	pidPC := r.URL.Query().Get("indice")
 	pid, err := strconv.Atoi(pidStr)
+	slog.Info("Pedido de instrucción: ", "pid", pidStr, "PC", pidPC)
+
 	if err != nil {
 		http.Error(w, "PID inválido", http.StatusBadRequest)
 		return
@@ -796,6 +800,7 @@ func (gm *GestorMemoria) HandlerLeerInstruccion(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	//logger.Info("Pedido de instrucción: ", "pid", pid, "PC", pc)
 	proceso, ok := gm.Procesos[pid]
 	if !ok {
 		http.Error(w, "Proceso no encontrado", http.StatusNotFound)
@@ -807,7 +812,11 @@ func (gm *GestorMemoria) HandlerLeerInstruccion(w http.ResponseWriter, r *http.R
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Write([]byte(instruccion))
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{
+		"instruccion": instruccion,
+	})
 }
 
 func (gm *GestorMemoria) HandlerSuspender(w http.ResponseWriter, r *http.Request) {

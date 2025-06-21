@@ -420,7 +420,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		}
 
 		crearProcesoYEncolar(syscall.PID, nombreArchivo, tamanio)
-		ejecutarProceso(syscall.PID, processes[syscall.PID-1].ProgramCounter)
+		ejecutarProceso(syscall.PID-1, processes[syscall.PID-1].ProgramCounter)
 
 	case "DUMP_MEMORY":
 		pc, err := strconv.Atoi(syscall.Params[0])

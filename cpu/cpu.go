@@ -463,6 +463,7 @@ func cicloDeInstruccion() {
 			interrumpir = false
 			return
 		}
+		// Logger.Info("Solicitud de instrucción", "PID", proceso.PID, "PC", proceso.PC)
 		instruccion, err := fetch(proceso.PID, proceso.PC)
 		if err != nil {
 			Logger.Error("Fetch falló", "error", err)
@@ -563,7 +564,17 @@ func decode(instruccion string) (*InstruccionDecodificada, error) {
 
 func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
-	log.Printf("## PID: %d - Ejecutando: %s - %s", pcb.PID, inst.Tipo, inst.Args[1])
+	if len(inst.Args) == 0 {
+		log.Printf("## PID: %d - Ejecutando: %s", pcb.PID, inst.Tipo)
+	}
+
+	if len(inst.Args) == 1 {
+		log.Printf("## PID: %d - Ejecutando: %s - %s", pcb.PID, inst.Tipo, inst.Args[0])
+	}
+
+	if len(inst.Args) == 2 {
+		log.Printf("## PID: %d - Ejecutando: %s - %s - %s", pcb.PID, inst.Tipo, inst.Args[0], inst.Args[1])
+	}
 
 	switch inst.Tipo {
 	case "NOOP":
