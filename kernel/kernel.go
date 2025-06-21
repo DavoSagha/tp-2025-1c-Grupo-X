@@ -460,15 +460,26 @@ func handleCPU(w http.ResponseWriter, r *http.Request) {
 
 func ejecutarProceso(pid int, pc int) {
 
-	slog.Info("Dispatch hacia CPU", "PID", pid, "PC", pc)
+	mutexCPUs.Lock()
+	defer mutexCPUs.Unlock()
 
-	url := fmt.Sprintf("http://%s:%d/dispatch", configKer.Ip_cpu, configKer.Port_cpu)
-
-	// Armamos el JSON del cuerpo
-	payload := map[string]int{
-		"pid": pid,
-		"pc":  pc,
+	// Buscar una CPU libre
+	var cpuLibre *CPUInfo
+	for i := range CPUsDisponibles {
+		if !CPUsDisponibles[i].Ocupada {
+			cpuLibre = &CPUsDisponibles[i]
+			CPUsDisponibles[i].Ocupada = true
+			break
+		}
 	}
+
+	if cpuLibre == nil {
+		slog.Warn("No hay CPUs disponibles en este momento", "PID", pid)
+		return
+	}
+
+	url := fmt.Sprintf("http://%s:%d/dispatch", cpuLibre.IP, cpuLibre.Puerto)
+	payload := map[string]int{"pid": pid, "pc": pc}
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
 		slog.Error("Error al serializar JSON para dispatch", "PID", pid, "error", err)
@@ -476,17 +487,19 @@ func ejecutarProceso(pid int, pc int) {
 		return
 	}
 
-	// Enviamos el request
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		slog.Error("Error al enviar a CPU", "PID", pid, "error", err)
 		finalizarProceso(processes[pid-1])
+		// Marcar CPU como libre si falló
+		cpuLibre.Ocupada = false
 		return
 	}
+
 	processes[pid-1].CambiarEstado("EXEC")
 	colaExec.Enqueue(processes[pid-1])
 	processes[pid-1].InitialBurst = time.Now().UnixMilli()
-	slog.Info("Enviado correctamente a CPU", "PID", pid)
+	slog.Info("Enviado correctamente a CPU", "PID", pid, "CPU", cpuLibre.ID)
 
 }
 
@@ -644,10 +657,28 @@ func ordenarReadyPorRafaga() {
 }
 
 func verificarDesalojo(pcb *PCB) {
+	if configKer.Scheduler_algorithm != "SRT" {
+		return
+	}
+	if len(colaExec.items) == 0 {
+		slog.Warn("verificarDesalojo: No hay procesos en EXEC para comparar")
+		return
+	}
+
 	colaComparar := colaExec.items[0]
-	tiempoPasado := float64((time.Now().UnixMilli()) - colaComparar.InitialBurst)
-	if pcb.BurstEstimate < colaComparar.BurstEstimate-tiempoPasado {
-		//Desalojo proceso
+	tiempoPasado := float64(time.Now().UnixMilli() - colaComparar.InitialBurst)
+	estimacionRestante := colaComparar.BurstEstimate - tiempoPasado
+
+	slog.Debug("Comparando ráfagas para posible desalojo",
+		"PID actual", colaComparar.PID,
+		"Estimación restante", estimacionRestante,
+		"PID nuevo", pcb.PID,
+		"Estimación nueva", pcb.BurstEstimate)
+
+	if pcb.BurstEstimate < estimacionRestante {
+		slog.Info("Proceso con menor ráfaga detectado. Desalojar", "PID nuevo", pcb.PID, "PID actual", colaComparar.PID)
+		// Aca deberías iniciar el proceso de desalojo
+		// Por ejemplo: mandar /interrupt al CPU que tiene colaComparar
 	}
 }
 

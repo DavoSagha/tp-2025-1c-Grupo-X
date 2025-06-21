@@ -4,7 +4,7 @@
     "ip_kernel": "127.0.0.1",
     "port_kernel": 8002,
     "ip_cpu": "127.0.0.1",
-    "scheduler_algorithm": "SRT",
+    "scheduler_algorithm": "SJF",
     "ready_ingress_algorithm": "PMCP",
     "alpha": 0.5,
     "initial_estimate": 10000,
