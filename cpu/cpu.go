@@ -167,7 +167,7 @@ func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error)
 	if err != nil {
 		slog.Error("Error al parsear JSON de respuesta", "error", err)
 		Logger.Error("Error al parsear JSON de respuesta", "error", err)
-		return "", err
+		return 0, err
 	}
 
 	// if respuesta.Frame ==  {

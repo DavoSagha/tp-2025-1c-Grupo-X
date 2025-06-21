@@ -724,7 +724,7 @@ func (gm *GestorMemoria) BuscarEnTablas(tablaRaizmarco uint32, nroPagina uint32)
 // DECLARACIÓN DE HANDLERS PARA ENDPOINTS
 func manejarHTTP(gm *GestorMemoria) {
 
-	http.HandleFunc("/inicializar", gm.HandlerInicializar)
+	http.HandleFunc("/cargar_proceso", gm.HandlerInicializar)
 	http.HandleFunc("/instruccion", gm.HandlerLeerInstruccion)
 
 	http.HandleFunc("/suspender", gm.HandlerSuspender)
@@ -746,15 +746,20 @@ func manejarHTTP(gm *GestorMemoria) {
 }
 
 func (gm *GestorMemoria) HandlerInicializar(w http.ResponseWriter, r *http.Request) {
-	pidStr := r.URL.Query().Get("pid")
-	script := r.URL.Query().Get("script")
-	pid, err := strconv.Atoi(pidStr)
-	if err != nil || script == "" {
-		http.Error(w, "Parámetros inválidos", http.StatusBadRequest)
+
+	var req struct {
+		PID      int    `json:"pid"`
+		Filename string `json:"nombre_pseudocodigo"`
+		Tamano   int    `json:"tamano"`
+	}
+
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(&req); err != nil {
+		http.Error(w, "JSON inválido", http.StatusBadRequest)
 		return
 	}
 
-	proceso, err := gm.InicializarProceso(pid, script)
+	proceso, err := gm.InicializarProceso(req.PID, req.Filename)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
