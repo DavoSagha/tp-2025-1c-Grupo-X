@@ -11,15 +11,17 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"sync"
+	"time"
 )
 
 // VARIABLES GLOBALES
 // var logger *slog.Logger
 var colaBloqueadosIO map[string]*IoReqFromCpuQueue
 var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
-var CPUs map[int]*CPUInfo
+var CPUsDisponibles []CPUInfo
+var ProcesoXCpu map[int]int
+var mutexCPUs sync.Mutex
 var configKer Config
 var processes []*PCB
 var nextPID = 1
@@ -132,12 +134,9 @@ type IoReqFromCpuQueue struct {
 type CPUInfo struct {
 	ID      int
 	Puerto  int
-	IP	    string
+	IP      string
 	Ocupada bool
 }
-
-var CPUsDisponibles []CPUInfo
-var mutexCPUs sync.Mutex
 
 func (q *IoReqFromCpuQueue) Enqueue(IoReqFromCpu *IoReqFromCpu) {
 	q.items = append(q.items, IoReqFromCpu)
@@ -283,6 +282,9 @@ func intentarInicializarSiguiente() {
 				slog.Info("Proceso en READY", "PID", siguiente.PID, "BurstEstimate", siguiente.BurstEstimate)
 				ordenarReadyPorRafaga()
 			}
+			if configKer.Scheduler_algorithm == "SRT" {
+				verificarDesalojo(siguiente)
+			}
 			slog.Info("Proceso movido a READY", "PID", siguiente.PID)
 		} else {
 			// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
@@ -374,6 +376,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			calcularEstimacionRafaga(processes[syscall.PID-1])
 		}
 		processes[syscall.PID-1].CambiarEstado("BLOCKED")
+		delete(ProcesoXCpu, buscarCPUConPID(syscall.PID-1))
 		if colaBloqueadosIO[nombreDispositivo] == nil {
 			colaBloqueadosIO[nombreDispositivo] = NewIoqueue()
 		}
@@ -409,6 +412,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		}
 
 		crearProcesoYEncolar(syscall.PID, nombreArchivo, tamanio)
+		ejecutarProceso(syscall.PID, processes[syscall.PID-1].ProgramCounter)
 
 	case "DUMP_MEMORY":
 		pc, err := strconv.Atoi(syscall.Params[0])
@@ -445,9 +449,9 @@ func handleCPU(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nuevaCPU := CPUInfo{
-		ID:     cpuData.ID,
-		IP:     cpuData.IP,
-		Puerto: cpuData.Puerto,
+		ID:      cpuData.ID,
+		IP:      cpuData.IP,
+		Puerto:  cpuData.Puerto,
 		Ocupada: false,
 	}
 
@@ -464,17 +468,12 @@ func ejecutarProceso(pid int, pc int) {
 	defer mutexCPUs.Unlock()
 
 	// Buscar una CPU libre
-	var cpuLibre *CPUInfo
-	for i := range CPUsDisponibles {
-		if !CPUsDisponibles[i].Ocupada {
-			cpuLibre = &CPUsDisponibles[i]
-			CPUsDisponibles[i].Ocupada = true
-			break
-		}
-	}
+	cpuLibre := buscarCpuLibre()
+
+	ProcesoXCpu[cpuLibre.ID] = pid
+	CPUsDisponibles[cpuLibre.ID].Ocupada = true
 
 	if cpuLibre == nil {
-		slog.Warn("No hay CPUs disponibles en este momento", "PID", pid)
 		return
 	}
 
@@ -503,6 +502,21 @@ func ejecutarProceso(pid int, pc int) {
 
 }
 
+func buscarCpuLibre() *CPUInfo {
+	var cpuLibre *CPUInfo
+	for i := range CPUsDisponibles {
+		if !CPUsDisponibles[i].Ocupada {
+			cpuLibre = &CPUsDisponibles[i]
+			return cpuLibre
+		}
+	}
+
+	if cpuLibre == nil {
+		slog.Warn("No hay CPUs disponibles en este momento")
+	}
+	return nil
+}
+
 func realizarDump(pid int) {
 
 	colaExec.Dequeue()
@@ -511,6 +525,7 @@ func realizarDump(pid int) {
 	}
 	processes[pid-1].CambiarEstado("BLOCKED")
 	colaBlocked.Enqueue(processes[pid-1])
+	delete(ProcesoXCpu, buscarCPUConPID(pid-1))
 	if !colaReady.IsEmpty() {
 		siguiente := colaReady.Dequeue()
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
@@ -533,7 +548,11 @@ func realizarDump(pid int) {
 		slog.Info("Proceso en READY", "PID", processes[pid-1].PID, "BurstEstimate", processes[pid-1].BurstEstimate)
 		ordenarReadyPorRafaga()
 	}
-	if colaExec.IsEmpty() { //Esto hay que cambiarlo para que opere con varias CPUs, como una función hay CPUS libres
+	if configKer.Scheduler_algorithm == "SRT" {
+		verificarDesalojo(processes[pid-1])
+	}
+	cpuLibre := buscarCpuLibre() //verificar mañana tengo sueño
+	if cpuLibre != nil {         //Esto hay que cambiarlo para que opere con varias CPUs, como una función hay CPUS libres
 		siguiente := colaReady.Dequeue()
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 	}
@@ -589,6 +608,7 @@ func finalizarProceso(pcb *PCB) {
 	slog.Info(fmt.Sprintf("## %d - Finaliza el proceso", pcb.PID))
 	// Mandamos a memoria que libere recursos
 	data := map[string]int{"pid": pcb.PID}
+	delete(ProcesoXCpu, buscarCPUConPID(pcb.PID))
 	jsonData, _ := json.Marshal(data)
 
 	url := fmt.Sprintf("http://%s:%d/finalizar", configKer.Ip_memory, configKer.Port_memory)
@@ -664,22 +684,63 @@ func verificarDesalojo(pcb *PCB) {
 		slog.Warn("verificarDesalojo: No hay procesos en EXEC para comparar")
 		return
 	}
+	var mejorCPU int = -1
+	var mejorPID int = -1
+	var mayorBurst float64 = -1
 
-	colaComparar := colaExec.items[0]
-	tiempoPasado := float64(time.Now().UnixMilli() - colaComparar.InitialBurst)
-	estimacionRestante := colaComparar.BurstEstimate - tiempoPasado
+	for cpuID, procIdx := range ProcesoXCpu {
+		tiempoPasado := float64(time.Now().UnixMilli() - processes[procIdx].InitialBurst)
+		burst := processes[procIdx].BurstEstimate - tiempoPasado
+		if burst > mayorBurst {
+			mayorBurst = burst
+			mejorCPU = cpuID
+			mejorPID = procIdx
+		}
+		slog.Debug("Comparando ráfagas para posible desalojo",
+			"PID actual", processes[procIdx].PID,
+			"Estimación restante", burst,
+			"PID nuevo", pcb.PID,
+			"Estimación nueva", pcb.BurstEstimate)
+	}
 
-	slog.Debug("Comparando ráfagas para posible desalojo",
-		"PID actual", colaComparar.PID,
-		"Estimación restante", estimacionRestante,
-		"PID nuevo", pcb.PID,
-		"Estimación nueva", pcb.BurstEstimate)
-
-	if pcb.BurstEstimate < estimacionRestante {
-		slog.Info("Proceso con menor ráfaga detectado. Desalojar", "PID nuevo", pcb.PID, "PID actual", colaComparar.PID)
+	if mayorBurst > pcb.BurstEstimate {
+		slog.Info("Proceso con menor ráfaga detectado. Desalojar", "PID nuevo", pcb.PID, "PID actual", mejorPID)
+		enviarInterruptACPU(mejorCPU)
+		CPUsDisponibles[mejorCPU].Ocupada = false
 		// Aca deberías iniciar el proceso de desalojo
 		// Por ejemplo: mandar /interrupt al CPU que tiene colaComparar
 	}
+}
+
+func enviarInterruptACPU(mejorCPU int) error {
+	url := "http://" + CPUsDisponibles[mejorCPU].IP + ":" +
+		fmt.Sprintf("%d", CPUsDisponibles[mejorCPU].Puerto) + "/interrupt"
+
+	slog.Info("[Kernel] Enviando interrupción a CPU en ", "url", url)
+
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer([]byte{}))
+	if err != nil {
+		slog.Error("[Kernel] Error al enviar interrupción: ", "error", err)
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		slog.Error("[Kernel] La CPU respondió con error: ", "error", resp.Status)
+		return fmt.Errorf("respuesta inválida: %s", resp.Status)
+	}
+
+	slog.Info("[Kernel] Interrupción enviada correctamente.")
+	return nil
+}
+
+func buscarCPUConPID(pid int) int {
+	for cpuID, pidActual := range ProcesoXCpu {
+		if pidActual == pid {
+			return cpuID
+		}
+	}
+	return -1 // no se encontró
 }
 
 func calcularEstimacionRafaga(pcb *PCB) {
@@ -700,6 +761,9 @@ func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
 	if configKer.Scheduler_algorithm != "FIFO" {
 		slog.Info("Proceso en READY", "PID", processes[pid-1].PID, "BurstEstimate", processes[pid-1].BurstEstimate)
 		ordenarReadyPorRafaga()
+	}
+	if configKer.Scheduler_algorithm == "SRT" {
+		verificarDesalojo(processes[pid-1])
 	}
 	if colaExec.IsEmpty() {
 		colaReady.Dequeue()
