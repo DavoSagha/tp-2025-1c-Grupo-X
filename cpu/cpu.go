@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 // --------------------------------------------------------------------------
 // LOGGER
 var Logger *slog.Logger
+var interrumpir bool
 
 func InitLogger(nombreArchivo string) {
 	archivo, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
@@ -423,6 +425,30 @@ func cicloDeInstruccion() {
 	Logger.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
 
 	for {
+
+		if interrumpir {
+			timestamp := time.Now().UnixMilli() // tiempo en milisegundos
+
+			Logger.Info("Proceso interrumpido", "PID", proceso.PID, "PC", proceso.PC, "timestamp", timestamp)
+			slog.Info("Proceso interrumpido", "PID", proceso.PID, "PC", proceso.PC, "timestamp", timestamp)
+
+			payload := map[string]interface{}{
+				"pid": proceso.PID,
+				"params": []string{
+					fmt.Sprintf("%d", proceso.PC),
+					fmt.Sprintf("%d", timestamp),
+				},
+			}
+
+			err := hacerSyscall("YIELD", payload)
+			if err != nil {
+				Logger.Error("Error al enviar YIELD al Kernel", "error", err)
+				slog.Error("Error al enviar YIELD al Kernel", "error", err)
+			}
+
+			interrumpir = false
+			return
+		}
 		instruccion, err := fetch(proceso.PID, proceso.PC)
 		if err != nil {
 			Logger.Error("Fetch falló", "error", err)
@@ -451,9 +477,13 @@ func cicloDeInstruccion() {
 }
 func handleInterrupt(w http.ResponseWriter, r *http.Request) {
 
-	Logger.Info("Interrupción recibida")
-	slog.Info("Interrupción recibida")
-	w.Write([]byte("CPU: Interrupción procesada"))
+	Logger.Info("Se recibió una señal de interrupción desde el Kernel")
+	slog.Info("Se recibió una señal de interrupción desde el Kernel")
+
+	interrumpir = true
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("CPU: Interrupción marcada para próxima instrucción"))
 }
 
 /*FUNCIONES CICLO DE INSTRUCCIÓN*/
@@ -683,12 +713,14 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		Logger.Info("Solicita operación de IO por ", "PID", pcb.PID, "dispositivo", dispositivo, "duracion", duracion)
 		slog.Info("Solicita operación de IO por ", "PID", pcb.PID, "dispositivo", dispositivo, "duracion", duracion)
 
+		timestamp := time.Now().UnixMilli() // tiempo en milisegundos
 		payload := map[string]interface{}{
 			"pid": pcb.PID,
 			"params": []string{
 				fmt.Sprintf("%d", pcb.PC),
 				dispositivo,
 				fmt.Sprintf("%d", duracion),
+				fmt.Sprintf("%d", timestamp),
 			},
 		}
 
@@ -744,11 +776,12 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	case "DUMP_MEMORY":
 		Logger.Info("Ejecuta DUMP_MEMORY", "PID", pcb.PID)
-
+		timestamp := time.Now().UnixMilli() // tiempo en milisegundos
 		payload := map[string]interface{}{
 			"pid": pcb.PID,
 			"params": []string{
 				fmt.Sprintf("%d", pcb.PC),
+				fmt.Sprintf("%d", timestamp),
 			},
 		}
 
@@ -796,7 +829,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 var configM Config
 
 type Config struct {
-	PortCPU          int    `json:"port_cpu"`
+	//PortCPU          int    `json:"port_cpu"` (Usualmente el 8000)
 	IPCPU            string `json:"ip_cpu"`
 	IPMemory         string `json:"ip_memory"`
 	PortMemory       int    `json:"port_memory"`
@@ -843,9 +876,40 @@ func main() {
 
 	http.HandleFunc("/dispatch", handleDispatch)   //localhost:123.99.900:8080/dispatch
 	http.HandleFunc("/interrupt", handleInterrupt) //localhost:123.99.900:8080/interrupt
+	id := flag.Int("id", 0, "ID de la CPU")
+	puerto := flag.Int("puerto", 0, "Puerto donde escucha esta CPU")
+	flag.Parse()
 
-	slog.Info("Servidor de CPU iniciado", "puerto", 8003)
-	err := http.ListenAndServe(":8003", nil)
+	if *puerto == 0 || *id == 0 {
+		slog.Error("Faltan argumentos obligatorios", "id", *id, "puerto", *puerto)
+		os.Exit(1)
+	}
+
+	config, err := cargarConfig("config.json")
+	if err != nil {
+		slog.Error("El archivo de configuración no fue cargado correctamente.")
+	}
+
+	cpuData := map[string]interface{}{
+		"id":     *id,
+		"ip":     config.IPCPU,
+		"puerto": *puerto,
+	}
+
+	jsonData, _ := json.Marshal(cpuData)
+	url := fmt.Sprintf("http://%s:%d/crearCPU/", config.IPKernel, config.PortKernel)
+
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		slog.Error("Error al enviar handshake de CPU al Kernel", "error", err)
+		return
+	}
+	defer resp.Body.Close()
+	slog.Info("Handshake de CPU enviado al Kernel", "respuesta", resp.Status)
+
+	slog.Info("Servidor de CPU iniciado", "puerto", puerto)
+	addr := fmt.Sprintf(":%d", *puerto)
+	err = http.ListenAndServe(addr, nil)
 	if err != nil {
 		Logger.Error("Error al iniciar el servidor de CPU", "error", err)
 		slog.Error("Error al iniciar el servidor de CPU", "error", err)

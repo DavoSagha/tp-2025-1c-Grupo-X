@@ -1,0 +1,5 @@
+NOOP
+IO impresora 2
+NOOP
+IO impresora 3
+EXIT

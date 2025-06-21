@@ -1,0 +1,5 @@
+INIT_PROC cortoSJF.txt 1
+INIT_PROC largoSJF.txt 1
+NOOP
+NOOP
+EXIT
