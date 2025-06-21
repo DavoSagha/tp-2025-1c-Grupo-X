@@ -365,18 +365,23 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			finalizarProceso(processes[syscall.PID-1])
 			return
 		}
-		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
+
 		pc, err := strconv.Atoi(syscall.Params[0])
 		if err != nil {
 			slog.Error("PC inválido", "valor", syscall.Params[0])
 			return
 		}
 		processes[syscall.PID-1].ProgramCounter = pc + 1 //Actualizo ProgramCounter
+		rafaga, err := strconv.Atoi(syscall.Params[3])
+		if err != nil {
+			slog.Error("Ráfaga inválida", "valor", syscall.Params[3])
+			return
+		}
 		if configKer.Scheduler_algorithm != "FIFO" {
-			calcularEstimacionRafaga(processes[syscall.PID-1])
+			calcularEstimacionRafaga(processes[syscall.PID-1], rafaga)
 		}
 		processes[syscall.PID-1].CambiarEstado("BLOCKED")
-		delete(ProcesoXCpu, buscarCPUConPID(syscall.PID-1))
+
 		if colaBloqueadosIO[nombreDispositivo] == nil {
 			colaBloqueadosIO[nombreDispositivo] = NewIoqueue()
 		}
@@ -385,6 +390,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		slog.Info(fmt.Sprintf("## %d - Bloqueado por IO: %s", syscall.PID, nombreDispositivo))
 		//slog.Info("Encolado en cola de bloqueados del dispositvo "+nombreDispositivo, "PID", syscall.PID)
 		slog.Info("Datos del dispositivo ", "dispositivo", dispositivosIO[nombreDispositivo].Name, " estado", dispositivosIO[nombreDispositivo].State)
+		liberarCPU(buscarCPUConPID(syscall.PID))
 		if !colaReady.IsEmpty() {
 			siguiente := colaReady.Dequeue()
 			ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
@@ -394,7 +400,6 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		}
 	case "INIT_PROC":
 		slog.Info("Syscall INIT_PROC recibida")
-		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		if len(syscall.Params) < 3 {
 			slog.Info("Faltan parámetros para INIT_PROC, se esperan [PC,nombreArchivo, tamanio]")
 			return
@@ -421,13 +426,42 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		processes[syscall.PID-1].ProgramCounter = pc //Actualizo ProgramCounter
-		realizarDump(syscall.PID)
+		rafaga, err := strconv.Atoi(syscall.Params[1])
+		if err != nil {
+			slog.Error("Ráfaga inválida", "valor", syscall.Params[1])
+			return
+		}
+		realizarDump(syscall.PID, rafaga)
 
 	case "EXIT":
-		colaExec.Dequeue() //Ver de cambiar cuando se trabaje con varios CPU
 		finalizarProceso(processes[syscall.PID-1])
-	}
 
+	case "YIELD":
+		pc, err := strconv.Atoi(syscall.Params[0])
+		if err != nil {
+			slog.Error("PC inválido", "valor", syscall.Params[0])
+			return
+		}
+		processes[syscall.PID-1].ProgramCounter = pc //Actualizo ProgramCounter
+		rafaga, err := strconv.Atoi(syscall.Params[1])
+		if err != nil {
+			slog.Error("Ráfaga inválida", "valor", syscall.Params[1])
+			return
+		}
+		calcularEstimacionRafaga(processes[syscall.PID-1], rafaga)
+		colaReady.Enqueue(processes[syscall.PID-1])
+		if configKer.Scheduler_algorithm != "FIFO" {
+			slog.Info("Proceso en READY", "PID", processes[syscall.PID-1].PID, "BurstEstimate", processes[syscall.PID-1].BurstEstimate)
+			ordenarReadyPorRafaga()
+			if configKer.Scheduler_algorithm == "SRT" {
+				verificarDesalojo(processes[syscall.PID-1])
+			}
+		}
+		if hayCpuLibre() {
+			siguiente := colaReady.Dequeue()
+			ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
+		}
+	}
 }
 
 func handleSchedule(w http.ResponseWriter, r *http.Request) {
@@ -517,15 +551,26 @@ func buscarCpuLibre() *CPUInfo {
 	return nil
 }
 
-func realizarDump(pid int) {
+func hayCpuLibre() bool {
+	for i := range CPUsDisponibles {
+		if !CPUsDisponibles[i].Ocupada {
 
-	colaExec.Dequeue()
+			return true
+		}
+	}
+
+	slog.Warn("No hay CPUs disponibles en este momento")
+	return false
+}
+
+func realizarDump(pid int, rafaga int) {
+
 	if configKer.Scheduler_algorithm != "FIFO" {
-		calcularEstimacionRafaga(processes[pid-1])
+		calcularEstimacionRafaga(processes[pid-1], rafaga)
 	}
 	processes[pid-1].CambiarEstado("BLOCKED")
 	colaBlocked.Enqueue(processes[pid-1])
-	delete(ProcesoXCpu, buscarCPUConPID(pid-1))
+	liberarCPU(buscarCPUConPID(pid))
 	if !colaReady.IsEmpty() {
 		siguiente := colaReady.Dequeue()
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
@@ -551,8 +596,7 @@ func realizarDump(pid int) {
 	if configKer.Scheduler_algorithm == "SRT" {
 		verificarDesalojo(processes[pid-1])
 	}
-	cpuLibre := buscarCpuLibre() //verificar mañana tengo sueño
-	if cpuLibre != nil {         //Esto hay que cambiarlo para que opere con varias CPUs, como una función hay CPUS libres
+	if hayCpuLibre() {
 		siguiente := colaReady.Dequeue()
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 	}
@@ -608,7 +652,7 @@ func finalizarProceso(pcb *PCB) {
 	slog.Info(fmt.Sprintf("## %d - Finaliza el proceso", pcb.PID))
 	// Mandamos a memoria que libere recursos
 	data := map[string]int{"pid": pcb.PID}
-	delete(ProcesoXCpu, buscarCPUConPID(pcb.PID))
+	liberarCPU(buscarCPUConPID(pcb.PID))
 	jsonData, _ := json.Marshal(data)
 
 	url := fmt.Sprintf("http://%s:%d/finalizar", configKer.Ip_memory, configKer.Port_memory)
@@ -706,7 +750,7 @@ func verificarDesalojo(pcb *PCB) {
 	if mayorBurst > pcb.BurstEstimate {
 		slog.Info("Proceso con menor ráfaga detectado. Desalojar", "PID nuevo", pcb.PID, "PID actual", mejorPID)
 		enviarInterruptACPU(mejorCPU)
-		CPUsDisponibles[mejorCPU].Ocupada = false
+		liberarCPU(mejorCPU)
 		// Aca deberías iniciar el proceso de desalojo
 		// Por ejemplo: mandar /interrupt al CPU que tiene colaComparar
 	}
@@ -743,7 +787,13 @@ func buscarCPUConPID(pid int) int {
 	return -1 // no se encontró
 }
 
-func calcularEstimacionRafaga(pcb *PCB) {
+func liberarCPU(cpuid int) {
+	CPUsDisponibles[cpuid].Ocupada = false
+	delete(ProcesoXCpu, cpuid)
+	slog.Info("CPU liberada", "cpu", cpuid)
+}
+
+func calcularEstimacionRafaga(pcb *PCB, momentoBloq int) {
 	now := time.Now().UnixMilli()
 	pcb.LastBurst = float64(now - pcb.InitialBurst)
 	pcb.BurstEstimate = configKer.Alpha*pcb.LastBurst + (1-configKer.Alpha)*pcb.BurstEstimate
@@ -765,7 +815,7 @@ func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
 	if configKer.Scheduler_algorithm == "SRT" {
 		verificarDesalojo(processes[pid-1])
 	}
-	if colaExec.IsEmpty() {
+	if hayCpuLibre() {
 		colaReady.Dequeue()
 		ejecutarProceso(processes[pid-1].PID, processes[pid-1].ProgramCounter)
 	}
