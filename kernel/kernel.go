@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"sync"
 )
 
 // VARIABLES GLOBALES
@@ -129,10 +130,14 @@ type IoReqFromCpuQueue struct {
 }
 
 type CPUInfo struct {
-	ID     int
-	Puerto int
-	Estado string
+	ID      int
+	Puerto  int
+	IP	    string
+	Ocupada bool
 }
+
+var CPUsDisponibles []CPUInfo
+var mutexCPUs sync.Mutex
 
 func (q *IoReqFromCpuQueue) Enqueue(IoReqFromCpu *IoReqFromCpu) {
 	q.items = append(q.items, IoReqFromCpu)
@@ -424,6 +429,33 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 func handleSchedule(w http.ResponseWriter, r *http.Request) {
 	slog.Info("Kernel: planificando procesos", "metodo", r.Method)
 	w.Write([]byte("Kernel: planificando procesos..."))
+}
+
+func handleCPU(w http.ResponseWriter, r *http.Request) {
+	var cpuData struct {
+		ID     int    `json:"id"`
+		IP     string `json:"ip"`
+		Puerto int    `json:"puerto"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&cpuData); err != nil {
+		slog.Error("Error al recibir handshake de CPU", "error", err)
+		http.Error(w, "JSON inválido", http.StatusBadRequest)
+		return
+	}
+
+	nuevaCPU := CPUInfo{
+		ID:     cpuData.ID,
+		IP:     cpuData.IP,
+		Puerto: cpuData.Puerto,
+		Ocupada: false,
+	}
+
+	mutexCPUs.Lock()
+	CPUsDisponibles = append(CPUsDisponibles, nuevaCPU)
+	mutexCPUs.Unlock()
+
+	slog.Info("CPU registrada exitosamente", "ID", nuevaCPU.ID, "IP", nuevaCPU.IP, "Puerto", nuevaCPU.Puerto)
 }
 
 func ejecutarProceso(pid int, pc int) {

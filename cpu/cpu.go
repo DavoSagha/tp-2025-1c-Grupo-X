@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"flag"
 )
 
 // --------------------------------------------------------------------------
@@ -513,7 +514,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 var configM Config
 
 type Config struct {
-	PortCPU          int    `json:"port_cpu"`
+	//PortCPU          int    `json:"port_cpu"` (Usualmente el 8000)
 	IPCPU            string `json:"ip_cpu"`
 	IPMemory         string `json:"ip_memory"`
 	PortMemory       int    `json:"port_memory"`
@@ -559,9 +560,40 @@ func main() {
 
 	http.HandleFunc("/dispatch", handleDispatch)   //localhost:123.99.900:8080/dispatch
 	http.HandleFunc("/interrupt", handleInterrupt) //localhost:123.99.900:8080/interrupt
+	id := flag.Int("id", 0, "ID de la CPU")
+	puerto := flag.Int("puerto", 0, "Puerto donde escucha esta CPU")
+	flag.Parse()
 
-	slog.Info("Servidor de CPU iniciado", "puerto", 8003)
-	err := http.ListenAndServe(":8003", nil)
+	if *puerto == 0 || *id == 0 {
+		slog.Error("Faltan argumentos obligatorios", "id", *id, "puerto", *puerto)
+		os.Exit(1)
+	}
+
+	config, err := cargarConfig("config.json")
+	if err != nil {
+		slog.Error("El archivo de configuración no fue cargado correctamente.")
+	}
+
+	cpuData := map[string]interface{}{
+		"id":     *id,
+		"ip":     config.IPCPU,
+		"puerto": *puerto,
+	}
+	
+	jsonData, _ := json.Marshal(cpuData)
+	url := fmt.Sprintf("http://%s:%d/crearCPU/", config.IPKernel, config.PortKernel)
+	
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil {
+		slog.Error("Error al enviar handshake de CPU al Kernel", "error", err)
+		return
+	}
+	defer resp.Body.Close()
+	slog.Info("Handshake de CPU enviado al Kernel", "respuesta", resp.Status)
+	
+	slog.Info("Servidor de CPU iniciado", "puerto", puerto)
+	addr := fmt.Sprintf(":%d", *puerto)
+	err = http.ListenAndServe(addr, nil)
 	if err != nil {
 		Logger.Error("Error al iniciar el servidor de CPU", "error", err)
 		slog.Error("Error al iniciar el servidor de CPU", "error", err)
