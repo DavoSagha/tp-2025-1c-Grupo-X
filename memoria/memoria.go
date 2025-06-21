@@ -87,7 +87,7 @@ type MemoriaFisica struct {
 }
 
 // Defino tamaño de espacio Kernel
-const TamKernel = 128 * 1024 // 128 KB
+const TamKernel = 1 * 1024 // 1 KB
 
 // Memoria de Usuario
 // ESQUEMA DE MEMORIA - DEFINICIÓN DE PAGINACIÓN JERÁRQUICA MULTINIVEL
@@ -148,12 +148,12 @@ func ValidarAcceso(dirFisica int, memoria MemoriaFisica) error {
 // Crear una tabla vacía
 func CrearTabla(config Config, nivel int) *Tabla {
 	tabla := &Tabla{
-		Entradas: make([]EntradaTabla, config.EntradasPorTabla),
+		Entradas: make([]EntradaTabla, config.EntriesPerPage),
 	}
 
 	// Si no es el último nivel, se crean subtablas
-	if nivel < config.NivelesTablas-1 {
-		for i := 0; i < config.EntradasPorTabla; i++ {
+	if nivel < config.NumberOfLevels-1 {
+		for i := 0; i < config.EntriesPerPage; i++ {
 			tabla.Entradas[i].Subtabla = CrearTabla(config, nivel+1)
 			tabla.Entradas[i].Presente = true
 		}
@@ -271,7 +271,7 @@ func (gm *GestorMemoria) CargarPseudocodigo(pid int, ruta string, proceso *Proce
 }
 
 // Función para inicializar un proceso
-func (gm *GestorMemoria) InicializarProceso(pid int, script string) (*Proceso, string) {
+func (gm *GestorMemoria) InicializarProceso(pid int, script string) (*Proceso, error) {
 	proceso := &Proceso{
 		PID:       pid,
 		TablaRaiz: CrearTabla(gm.Config, 0),
@@ -280,10 +280,10 @@ func (gm *GestorMemoria) InicializarProceso(pid int, script string) (*Proceso, s
 
 	err := gm.CargarPseudocodigo(pid, script, proceso)
 	if err != nil {
-		return nil, fmt.Sprintf("ERROR: %s", err.Error())
+		return nil, fmt.Errorf("archivo no encontrado: %w", err)
 	}
 
-	return proceso, "OK"
+	return proceso, nil
 }
 
 func (gm *GestorMemoria) LeerSiguienteInstruccion(proceso *Proceso) (string, error) {
@@ -319,7 +319,7 @@ func (gm *GestorMemoria) LeerSiguienteInstruccion(proceso *Proceso) (string, err
 	proceso.InstSolicitadas++
 
 	// Log obligatorio
-	log.Printf("## PID: %d - Obtener instrucción: %d - Instrucción: %s", pid, pc, instruccion)
+	log.Printf("## PID: %d - Obtener instrucción: %d - Instrucción: %s", proceso.PID, proceso.PC, instruccion)
 
 	return instruccion, nil
 }
@@ -593,7 +593,7 @@ func (gm *GestorMemoria) LeerPaginaCompleta(dirFisica int) ([]byte, error) {
 	contenido := make([]byte, fin-dirFisica)
 	copy(contenido, gm.Memoria.Datos[dirFisica:fin])
 
-	log.Printf("## PID: %d - Lectura - Dir. Física: %d - Tamaño: %d", pid, dirFisica, gm.Config.PageSize)
+	log.Printf("Lectura - Dir. Física: %d - Tamaño: %d", dirFisica, gm.Config.PageSize)
 
 	return contenido, nil
 }
@@ -618,7 +618,7 @@ func (gm *GestorMemoria) ActualizarPaginaCompleta(dirFisica int, datos []byte) e
 
 	copy(gm.Memoria.Datos[dirFisica:dirFisica+len(datos)], datos)
 
-	log.Printf("## PID: %d - Escritura - Dir. Física: %d - Tamaño: %d", pid, dirFisica, len(datos))
+	log.Printf("Escritura - Dir. Física: %d - Tamaño: %d", dirFisica, len(datos))
 
 	return nil
 }
@@ -710,12 +710,22 @@ func (gm *GestorMemoria) HandlerInicializar(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Parámetros inválidos", http.StatusBadRequest)
 		return
 	}
-	resp, err := gm.InicializarProceso(pid, script)
+
+	proceso, err := gm.InicializarProceso(pid, script)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Write([]byte(resp))
+
+	data, err := json.Marshal(proceso)
+	if err != nil {
+		http.Error(w, "Error serializando proceso", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(data)
+
 }
 
 func (gm *GestorMemoria) HandlerLeerInstruccion(w http.ResponseWriter, r *http.Request) {
@@ -725,7 +735,14 @@ func (gm *GestorMemoria) HandlerLeerInstruccion(w http.ResponseWriter, r *http.R
 		http.Error(w, "PID inválido", http.StatusBadRequest)
 		return
 	}
-	instruccion, err := gm.LeerSiguienteInstruccion(pid)
+
+	proceso, ok := gm.Procesos[pid]
+	if !ok {
+		http.Error(w, "Proceso no encontrado", http.StatusNotFound)
+		return
+	}
+
+	instruccion, err := gm.LeerSiguienteInstruccion(proceso)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
