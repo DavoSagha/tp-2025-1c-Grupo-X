@@ -18,6 +18,7 @@ import (
 // var logger *slog.Logger
 var colaBloqueadosIO map[string]*IoReqFromCpuQueue
 var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
+var CPUs map[int]*CPUInfo
 var configKer Config
 var processes []*PCB
 var nextPID = 1
@@ -127,6 +128,12 @@ type IoReqFromCpuQueue struct {
 	items []*IoReqFromCpu
 }
 
+type CPUInfo struct {
+	ID     int
+	Puerto int
+	Estado string
+}
+
 func (q *IoReqFromCpuQueue) Enqueue(IoReqFromCpu *IoReqFromCpu) {
 	q.items = append(q.items, IoReqFromCpu)
 }
@@ -177,6 +184,9 @@ func crearProcesoYEncolar(pid int, nombre string, tamanio int) {
 		if configKer.Scheduler_algorithm != "FIFO" {
 			slog.Info("Proceso en READY", "PID", createdPCB.PID, "BurstEstimate", createdPCB.BurstEstimate)
 			ordenarReadyPorRafaga()
+			if configKer.Scheduler_algorithm == "SRT" {
+				verificarDesalojo(createdPCB)
+			}
 		}
 	}
 }
@@ -601,6 +611,14 @@ func ordenarReadyPorRafaga() {
 	})
 }
 
+func verificarDesalojo(pcb *PCB) {
+	colaComparar := colaExec.items[0]
+	tiempoPasado := float64((time.Now().UnixMilli()) - colaComparar.InitialBurst)
+	if pcb.BurstEstimate < colaComparar.BurstEstimate-tiempoPasado {
+		//Desalojo proceso
+	}
+}
+
 func calcularEstimacionRafaga(pcb *PCB) {
 	now := time.Now().UnixMilli()
 	pcb.LastBurst = float64(now - pcb.InitialBurst)
@@ -682,6 +700,8 @@ func main() {
 	//http.HandleFunc("/createProcess", handleCreateProcess)
 
 	http.HandleFunc("/syscall/", handleSyscall)
+
+	http.HandleFunc("/crearCPU/", handleCPU)
 
 	// Interno para debugging/testing
 	http.HandleFunc("/schedule", handleSchedule)
