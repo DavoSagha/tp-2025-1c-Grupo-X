@@ -19,7 +19,10 @@ import (
 // var logger *slog.Logger
 var colaBloqueadosIO map[string]*IoReqFromCpuQueue
 var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
-var CPUsDisponibles []CPUInfo
+// var CPUsDisponibles []CPUInfo
+
+var CPUsDisponibles map[int]*CPUInfo
+
 var ProcesoXCpu = make(map[int]int)
 var mutexCPUs sync.Mutex
 var configKer Config
@@ -490,7 +493,9 @@ func handleCPU(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mutexCPUs.Lock()
-	CPUsDisponibles = append(CPUsDisponibles, nuevaCPU)
+	// CPUsDisponibles = append(CPUsDisponibles, nuevaCPU)
+	CPUsDisponibles[nuevaCPU.ID] = &nuevaCPU
+
 	mutexCPUs.Unlock()
 
 	slog.Info("CPU registrada exitosamente", "ID", nuevaCPU.ID, "IP", nuevaCPU.IP, "Puerto", nuevaCPU.Puerto)
@@ -538,25 +543,47 @@ func ejecutarProceso(pid int, pc int) {
 
 }
 
+// func buscarCpuLibre() *CPUInfo {
+// 	var cpuLibre *CPUInfo
+// 	for i := range CPUsDisponibles {
+// 		if !CPUsDisponibles[i].Ocupada {
+// 			cpuLibre = &CPUsDisponibles[i]
+// 			return cpuLibre
+// 		}
+// 	}
+
+// 	if cpuLibre == nil {
+// 		slog.Warn("No hay CPUs disponibles en este momento")
+// 	}
+// 	return nil
+// }
+
 func buscarCpuLibre() *CPUInfo {
-	var cpuLibre *CPUInfo
-	for i := range CPUsDisponibles {
-		if !CPUsDisponibles[i].Ocupada {
-			cpuLibre = &CPUsDisponibles[i]
-			return cpuLibre
+	for _, cpu := range CPUsDisponibles {
+		if !cpu.Ocupada {
+			return cpu
 		}
 	}
 
-	if cpuLibre == nil {
-		slog.Warn("No hay CPUs disponibles en este momento")
-	}
+	slog.Warn("No hay CPUs disponibles en este momento")
 	return nil
 }
 
-func hayCpuLibre() bool {
-	for i := range CPUsDisponibles {
-		if !CPUsDisponibles[i].Ocupada {
+// func hayCpuLibre() bool {
+// 	for i := range CPUsDisponibles {
+// 		if !CPUsDisponibles[i].Ocupada {
 
+// 			return true
+// 		}
+// 	}
+
+// 	slog.Warn("No hay CPUs disponibles en este momento")
+// 	return false
+// }
+
+func hayCpuLibre() bool {
+	for _, cpu := range CPUsDisponibles {
+		if !cpu.Ocupada {
 			return true
 		}
 	}
@@ -616,13 +643,13 @@ func consultarMemoria(pcb *PCB) bool {
 	// instrucciones := strings.Split(strings.TrimSpace(string(data)), "\n")
 
 	payload := struct {
-		PID      int    `json:"pid"`
-		filepath string `json:"nombre_pseudocodigo"`
-		Tamano   int    `json:"tamano"`
+		PID                 int    `json:"pid"`
+		Nombre_pseudocodigo string `json:"nombre_pseudocodigo"`
+		Tamano              int    `json:"tamano"`
 	}{
-		PID:      pcb.PID,
-		filepath: pcb.Filename,
-		Tamano:   pcb.MemorySize}
+		PID:                 pcb.PID,
+		Nombre_pseudocodigo: pcb.Filename,
+		Tamano:              pcb.MemorySize}
 
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -632,6 +659,7 @@ func consultarMemoria(pcb *PCB) bool {
 
 	body := bytes.NewBuffer(b)
 	slog.Info("## Realizamos handshake con Memoria")
+	slog.Info("Payload", payload)
 	url := fmt.Sprintf("http://%s:%d/cargar_proceso", configKer.Ip_memory, configKer.Port_memory)
 	resp, err := http.Post(url, "application/json", body)
 	slog.Info("Enviando proceso a Memoria:", "PID", pcb.PID)
@@ -763,8 +791,12 @@ func verificarDesalojo(pcb *PCB) {
 }
 
 func enviarInterruptACPU(mejorCPU int) error {
-	url := "http://" + CPUsDisponibles[mejorCPU].IP + ":" +
-		fmt.Sprintf("%d", CPUsDisponibles[mejorCPU].Puerto) + "/interrupt"
+	cpu, ok := CPUsDisponibles[mejorCPU]
+	if !ok {
+		return fmt.Errorf("CPU con ID %d no encontrada", mejorCPU)
+	}
+	url := "http://" + cpu.IP + ":" +
+		fmt.Sprintf("%d", cpu.Puerto) + "/interrupt"
 
 	slog.Info("[Kernel] Enviando interrupción a CPU en ", "url", url)
 
@@ -794,8 +826,13 @@ func buscarCPUConPID(pid int) int {
 }
 
 func liberarCPU(cpuid int) {
+	cpu, ok := CPUsDisponibles[cpuid]
+	if !ok {
+		slog.Warn("Intento de liberar CPU inexistente", "cpuid", cpuid)
+		return
+	}
 	if cpuid >= 0 {
-		CPUsDisponibles[cpuid].Ocupada = false
+		cpu.Ocupada = false
 		ProcesoXCpu[cpuid] = 0
 		slog.Info("CPU liberada", "cpu", cpuid)
 	}
@@ -903,9 +940,10 @@ func main() {
 		return
 	}
 
+	CPUsDisponibles = make(map[int]*CPUInfo)
+
 	dispositivosIO = map[string]*DispositivoIO{}
 	colaBloqueadosIO = make(map[string]*IoReqFromCpuQueue)
-
 
 	// Iniciamos el servidor
 	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))

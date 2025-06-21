@@ -217,8 +217,7 @@ func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error)
 }
 
 func (mmu *MMU) LeerDeMemoria(dirFisica uint32) (byte, error) {
-	url := fmt.Sprintf("http://memoria:8000/leer/%d", dirFisica) // ajustá el puerto si es necesario
-
+	url := fmt.Sprintf("http://%s:%d/leer_memoria_usuario?direccion=%d", configM.IPMemory, configM.PortMemory, dirFisica)
 	resp, err := http.Get(url)
 	if err != nil {
 		return 0, fmt.Errorf("error al hacer GET a Memoria: %w", err)
@@ -388,7 +387,7 @@ func (mmu *MMU) PedirContenidoPagina(pid int, pagina uint32) ([]byte, error) {
 	}
 
 	// 2. Pedir contenido a Memoria
-	url := "http://memoria/contenido"
+	url := fmt.Sprintf("http://%s:%d/escribir_memoria_usuario/", configM.IPMemory, configM.PortMemory)
 	body := map[string]any{
 		"direccion_fisica": dirFisica,
 		"tamano":           mmu.TamPagina,
@@ -578,7 +577,6 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		pcb.PC++
 
 	case "WRITE":
-		url := fmt.Sprintf("http://%s:%d/escribir_memoria_usuario/", configM.IPMemory, configM.PortMemory)
 
 		if len(inst.Args) < 2 {
 			Logger.Error("WRITE mal formada")
@@ -914,9 +912,9 @@ func main() {
 	}
 
 	cpuData := map[string]interface{}{
-		"id":     *id,
-		"ip":     config.IPCPU,
-		"puerto": *puerto,
+		"Id":     *id,
+		"Ip":     config.IPCPU,
+		"Puerto": *puerto,
 	}
 
 	jsonData, _ := json.Marshal(cpuData)

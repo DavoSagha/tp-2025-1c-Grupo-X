@@ -236,8 +236,9 @@ func (gm *GestorMemoria) asignarPagina(tabla *Tabla, paginaLogica int, marco int
 }
 
 // Función para cargar un pseudocódigo en memoria
-func (gm *GestorMemoria) CargarPseudocodigo(pid int, ruta string, proceso *Proceso) error {
-	archivo := filepath.Join(gm.Config.ScriptsPath, ruta)
+func (gm *GestorMemoria) CargarPseudocodigo(pid int, archivo_pseudocodigo string, proceso *Proceso) error {
+	// archivo := filepath.Join(gm.Config.ScriptsPath, file)
+	archivo := filepath.Join("../utils/pseudocodigos/", archivo_pseudocodigo)
 	file, err := os.Open(archivo)
 	if err != nil {
 		return fmt.Errorf("error al abrir el script: %w", err)
@@ -528,6 +529,7 @@ func (gm *GestorMemoria) LeerUsuario(pid int, dirLogica uint32) (byte, error) {
 	}
 
 	dirFisica, err := TraducirDireccionLogica(dirLogica, proceso.TablaRaiz, gm.Config)
+	// dirFisica, err := TraducirDireccionLogica(dirLogica, gm.Config)
 	if err != nil {
 		return 0, fmt.Errorf("traducción fallida: %w", err)
 	}
@@ -538,8 +540,8 @@ func (gm *GestorMemoria) LeerUsuario(pid int, dirLogica uint32) (byte, error) {
 
 	time.Sleep(time.Duration(gm.Config.MemoryDelay) * time.Millisecond)
 
-	proceso.LecturasMemoria++
-	log.Printf("## PID: %d - Lectura - Dir. Física: %d - Tamaño: %d", pid, dirFisica, 1)
+	// proceso.LecturasMemoria++
+	log.Printf("Lectura - Dir. Física: %d - Tamaño: %d", dirFisica, 1)
 
 	return gm.Memoria.Datos[dirFisica], nil
 }
@@ -748,9 +750,9 @@ func manejarHTTP(gm *GestorMemoria) {
 func (gm *GestorMemoria) HandlerInicializar(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
-		PID      int    `json:"pid"`
-		Filename string `json:"nombre_pseudocodigo"`
-		Tamano   int    `json:"tamano"`
+		PID                 int    `json:"pid"`
+		Nombre_pseudocodigo string `json:"nombre_pseudocodigo"`
+		Tamano              int    `json:"tamano"`
 	}
 
 	decoder := json.NewDecoder(r.Body)
@@ -758,9 +760,13 @@ func (gm *GestorMemoria) HandlerInicializar(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "JSON inválido", http.StatusBadRequest)
 		return
 	}
+	slog.Info("Request recibido", "req", req)
 
-	proceso, err := gm.InicializarProceso(req.PID, req.Filename)
+	proceso, err := gm.InicializarProceso(req.PID, req.Nombre_pseudocodigo)
+	slog.Info("Inicializando proceso:", "PID", req.PID, "Archivo", req.Nombre_pseudocodigo)
+
 	if err != nil {
+		slog.Error("Error inicializando proceso", "error", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
