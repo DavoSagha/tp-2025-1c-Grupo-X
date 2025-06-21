@@ -737,7 +737,7 @@ func manejarHTTP(gm *GestorMemoria) {
 	http.HandleFunc("/leer_pagina_completa", gm.HandlerLeerPagina)
 	http.HandleFunc("/actualizar_pagina_completa", gm.HandlerActualizarPagina)
 
-	http.HandleFunc("/direccion_fisica", gm.HandlerObtenerMarco)
+	http.HandleFunc("/obtener_marco", gm.HandlerObtenerMarco)
 
 	http.HandleFunc("/dump", gm.HandlerDump)
 

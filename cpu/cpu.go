@@ -141,31 +141,45 @@ func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
 
 /*ConsultarPaginaEnMemoria*/
 func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error) {
-	url := fmt.Sprintf("http://memoria/pagina", pid, pagina)
-	body := map[string]any{
-		"pid":    pid,
-		"pagina": pagina,
-	}
-
-	jsonData, _ := json.Marshal(body)
-
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	resp, err := http.Get(fmt.Sprintf("http://%s:%d/obtener_marco?pid=%d&pagina=%d", configM.IPMemory, configM.PortMemory, pid, pagina))
 	if err != nil {
-		return 0, err
+		slog.Error("error al hacer GET a memoria: ", "error", err)
+		Logger.Error("error al hacer GET a memoria: ", "error", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("error al consultar Memoria: %s", resp.Status)
+		slog.Error(fmt.Sprintf("memoria devolvió status: %d", resp.StatusCode))
+		Logger.Error(fmt.Sprintf("memoria devolvió status: %d", resp.StatusCode))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		slog.Error("Error leyendo cuerpo de respuesta", "error", err)
+		Logger.Error("Error leyendo cuerpo de respuesta", "error", err)
 	}
 
 	var respuesta struct {
 		Frame uint32 `json:"frame"`
 	}
 
+	err = json.Unmarshal(body, &respuesta)
+	if err != nil {
+		slog.Error("Error al parsear JSON de respuesta", "error", err)
+		Logger.Error("Error al parsear JSON de respuesta", "error", err)
+		return "", err
+	}
+
+	// if respuesta.Frame ==  {
+	// 	slog.Error("Frame vacío obtenido de Memoria")
+	// 	Logger.Error("Frame vacío obtenido de Memoria")
+	// }
+
 	if err := json.NewDecoder(resp.Body).Decode(&respuesta); err != nil {
 		return 0, err
 	}
+
+	log.Printf("Obtener Marco: “PID: %d - OBTENER MARCO - Página: %d - Marco: %d", pid, pagina, respuesta.Frame)
 
 	return respuesta.Frame, nil
 }
