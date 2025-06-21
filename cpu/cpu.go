@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -140,31 +141,45 @@ func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
 
 /*ConsultarPaginaEnMemoria*/
 func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error) {
-	url := fmt.Sprintf("http://memoria/pagina", pid, pagina)
-	body := map[string]any{
-		"pid":    pid,
-		"pagina": pagina,
-	}
-
-	jsonData, _ := json.Marshal(body)
-
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	resp, err := http.Get(fmt.Sprintf("http://%s:%d/obtener_marco?pid=%d&pagina=%d", configM.IPMemory, configM.PortMemory, pid, pagina))
 	if err != nil {
-		return 0, err
+		slog.Error("error al hacer GET a memoria: ", "error", err)
+		Logger.Error("error al hacer GET a memoria: ", "error", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("error al consultar Memoria: %s", resp.Status)
+		slog.Error(fmt.Sprintf("memoria devolvió status: %d", resp.StatusCode))
+		Logger.Error(fmt.Sprintf("memoria devolvió status: %d", resp.StatusCode))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		slog.Error("Error leyendo cuerpo de respuesta", "error", err)
+		Logger.Error("Error leyendo cuerpo de respuesta", "error", err)
 	}
 
 	var respuesta struct {
 		Frame uint32 `json:"frame"`
 	}
 
+	err = json.Unmarshal(body, &respuesta)
+	if err != nil {
+		slog.Error("Error al parsear JSON de respuesta", "error", err)
+		Logger.Error("Error al parsear JSON de respuesta", "error", err)
+		return "", err
+	}
+
+	// if respuesta.Frame ==  {
+	// 	slog.Error("Frame vacío obtenido de Memoria")
+	// 	Logger.Error("Frame vacío obtenido de Memoria")
+	// }
+
 	if err := json.NewDecoder(resp.Body).Decode(&respuesta); err != nil {
 		return 0, err
 	}
+
+	log.Printf("Obtener Marco: “PID: %d - OBTENER MARCO - Página: %d - Marco: %d", pid, pagina, respuesta.Frame)
 
 	return respuesta.Frame, nil
 }
@@ -233,6 +248,7 @@ func cicloDeInstruccion() {
 		}
 
 		proceso.TERMINADO = false
+
 		execute(instDecod, &proceso, mmu)
 
 		if proceso.TERMINADO {
@@ -246,6 +262,7 @@ func handleInterrupt(w http.ResponseWriter, r *http.Request) {
 
 	Logger.Info("Se recibió una señal de interrupción desde el Kernel")
 	slog.Info("Se recibió una señal de interrupción desde el Kernel")
+	log.Printf("## Llega interrupción al puerto Interrupt")
 
 	interrumpir = true
 
@@ -293,6 +310,7 @@ func fetch(pid int, pc int) (string, error) {
 		return "", fmt.Errorf("instrucción vacía")
 	}
 
+	log.Printf("## PID: %d - FETCH - Program Counter: %d", pid, pc)
 	return instruccionJSON.Instruccion, nil
 }
 func decode(instruccion string) (*InstruccionDecodificada, error) {
@@ -310,7 +328,10 @@ func decode(instruccion string) (*InstruccionDecodificada, error) {
 		Args: partes[1:],
 	}, nil
 }
+
 func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
+
+	log.Printf("## PID: %d - Ejecutando: %s - %s", pcb.PID, inst.Tipo, inst.Args[1])
 
 	switch inst.Tipo {
 	case "NOOP":
@@ -324,12 +345,10 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		pcb.PC++
 
 	case "WRITE":
-		//seba me manda a qué endpoint escribo
-		//url:=
+		url := fmt.Sprintf("http://%s:%d/escribir_memoria_usuario/", configM.IPMemory, configM.PortMemory)
 
 		if len(inst.Args) < 2 {
 			Logger.Error("WRITE mal formada")
-
 			slog.Error("WRITE mal formada")
 			return
 		}
@@ -354,13 +373,21 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		slog.Info(fmt.Sprintf("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica))
 		Logger.Info(fmt.Sprintf("PID %d escribe '%s' en dirección física %d", pcb.PID, dato, dirFisica))
+		log.Printf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d - Valor: %s", pcb.PID, dirFisica, dato)
 
-		// Enviar a Memoria (si ya tenés cliente armado)
-		/*err = memoria.Write(dirFisica, dato)
+		data := map[string]interface{}{
+			"direccion": dirFisica,
+			"dato":      dato,
+		}
+
+		jsonData, _ := json.Marshal(data)
+		resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData)) //Agregar Valores del Config
 		if err != nil {
-			Logger.Error("Fallo en escritura real: %v", err)
+			Logger.Error(fmt.Sprintf("Fallo en traducción de WRITE: %v", err))
+			slog.Error(fmt.Sprintf("Fallo en traducción de WRITE: %v", err))
 			return
-		}*/
+		}
+		defer resp.Body.Close()
 
 		pcb.PC++
 
@@ -385,16 +412,35 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		}
 		slog.Info(fmt.Sprintf("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica))
 		Logger.Info(fmt.Sprintf("PID %d realiza READ de %d bytes desde dirección física %d", pcb.PID, tamanio, dirFisica))
+
 		pcb.PC++
 
-		/* //Para que la CPU realmente obtenga los datos, agregás esto. Pero deberia tener MemoriaClient.
-		data, err := memoria.Read(dirFisica, uint32(tamanio))
+		resp, err := http.Get(fmt.Sprintf("http://localhost:8001/leer_memoria_usuario?direccion=%d", dirFisica))
 		if err != nil {
-		Logger.Error("Fallo en lectura real: %v", err)
-		return
+			slog.Error("error al hacer GET a memoria: ", "error", err)
+			Logger.Error("error al hacer GET a memoria: ", "error", err)
+			return
 		}
-		Logger.Info("Datos leídos por PID %d: %v", pcb.PID, data)
-		*/
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			slog.Error(fmt.Sprintf("memoria devolvió status: %d", resp.StatusCode))
+			Logger.Error(fmt.Sprintf("memoria devolvió status: %d", resp.StatusCode))
+			return
+		}
+
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			slog.Error("Error leyendo cuerpo de respuesta", "error", err)
+			Logger.Error("Error leyendo cuerpo de respuesta", "error", err)
+			return
+		}
+
+		bodyStr := string(body)
+		fmt.Println("Respuesta:", bodyStr)
+		Logger.Info("Datos leídos por PID %d: %v", pcb.PID, bodyStr)
+		log.Printf("PID: %d - Acción: LEER - Dirección Física: %d - Valor: %s", pcb.PID, dirFisica, bodyStr)
+
 	case "GOTO":
 		if len(inst.Args) < 1 {
 			Logger.Error("GOTO mal formado")
