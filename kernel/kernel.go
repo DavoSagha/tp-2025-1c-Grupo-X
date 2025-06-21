@@ -503,9 +503,10 @@ func ejecutarProceso(pid int, pc int) {
 
 	// Buscar una CPU libre
 	cpuLibre := buscarCpuLibre()
-
-	ProcesoXCpu[cpuLibre.ID] = pid
-	CPUsDisponibles[cpuLibre.ID].Ocupada = true
+	if cpuLibre != nil {
+		ProcesoXCpu[cpuLibre.ID] = pid
+		CPUsDisponibles[cpuLibre.ID].Ocupada = true
+	}
 
 	if cpuLibre == nil {
 		return
