@@ -739,7 +739,7 @@ func manejarHTTP(gm *GestorMemoria) {
 
 	http.HandleFunc("/obtener_marco", gm.HandlerObtenerMarco)
 
-	http.HandleFunc("/dump", gm.HandlerDump)
+	http.HandleFunc("/dump_memory", gm.HandlerDump)
 
 	fmt.Printf("Servidor HTTP de Memoria en puerto %d\n", gm.Config.PortMemory)
 	http.ListenAndServe(":"+strconv.Itoa(gm.Config.PortMemory), nil)
