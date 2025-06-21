@@ -286,7 +286,7 @@ func (gm *GestorMemoria) InicializarProceso(pid int, script string) (*Proceso, e
 	return proceso, nil
 }
 
-func (gm *GestorMemoria) LeerSiguienteInstruccion(proceso *Proceso) (string, error) {
+func (gm *GestorMemoria) LeerSiguienteInstruccion(proceso *Proceso, pc int) (string, error) {
 	dirLogica := uint32(proceso.PC * gm.Config.PageSize)
 
 	dirFisica, err := TraducirDireccionLogica(dirLogica, proceso.TablaRaiz, gm.Config)
@@ -684,7 +684,7 @@ func (gm *GestorMemoria) obtenerMarcosProceso(tabla *Tabla) []int {
 func manejarHTTP(gm *GestorMemoria) {
 
 	http.HandleFunc("/inicializar", gm.HandlerInicializar)
-	http.HandleFunc("/leer", gm.HandlerLeerInstruccion)
+	http.HandleFunc("/instruccion", gm.HandlerLeerInstruccion)
 
 	http.HandleFunc("/suspender", gm.HandlerSuspender)
 	http.HandleFunc("/dessuspender", gm.HandlerDesSuspender)
@@ -730,9 +730,15 @@ func (gm *GestorMemoria) HandlerInicializar(w http.ResponseWriter, r *http.Reque
 
 func (gm *GestorMemoria) HandlerLeerInstruccion(w http.ResponseWriter, r *http.Request) {
 	pidStr := r.URL.Query().Get("pid")
+	pidPC := r.URL.Query().Get("pc")
 	pid, err := strconv.Atoi(pidStr)
 	if err != nil {
 		http.Error(w, "PID inválido", http.StatusBadRequest)
+		return
+	}
+	pc, err := strconv.Atoi(pidPC)
+	if err != nil {
+		http.Error(w, "PC inválido", http.StatusBadRequest)
 		return
 	}
 
@@ -742,7 +748,7 @@ func (gm *GestorMemoria) HandlerLeerInstruccion(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	instruccion, err := gm.LeerSiguienteInstruccion(proceso)
+	instruccion, err := gm.LeerSiguienteInstruccion(proceso, pc)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
