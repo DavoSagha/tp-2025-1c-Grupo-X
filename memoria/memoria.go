@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,6 +100,7 @@ type EntradaTabla struct {
 
 type Tabla struct {
 	Entradas []EntradaTabla
+	Marco    uint32
 }
 
 type Proceso struct {
@@ -680,6 +682,45 @@ func (gm *GestorMemoria) obtenerMarcosProceso(tabla *Tabla) []int {
 	return marcos
 }
 
+func (gm *GestorMemoria) BuscarEnTablas(tablaRaizmarco uint32, nroPagina uint32) (uint32, error) {
+	niveles := gm.Config.NumberOfLevels
+	entradas := gm.Config.EntriesPerPage
+
+	// Calculamos el tamaño de índice por nivel
+	bitsPorNivel := int(math.Log2(float64(entradas)))
+	mascaraNivel := (1 << bitsPorNivel) - 1
+
+	// Extraer índices por nivel (del más alto al más bajo)
+	indices := make([]uint32, niveles)
+	for i := niveles - 1; i >= 0; i-- {
+		indices[i] = nroPagina & uint32(mascaraNivel)
+		nroPagina >>= bitsPorNivel
+	}
+
+	// Simulación: navegar por las tablas en memoria
+	marcoActual := tablaRaizmarco
+
+	for nivel := 0; nivel < niveles; nivel++ {
+		dirFisica := marcoActual*uint32(gm.Config.PageSize) + indices[nivel]*4
+
+		// Simular retardo de acceso
+		time.Sleep(time.Duration(gm.Config.MemoryDelay) * time.Millisecond)
+
+		// Leer 4 bytes → próximo marco (usamos uint32)
+		if int(dirFisica+4) > len(gm.Memoria.Datos) {
+			return 0, fmt.Errorf("fuera de límites de memoria")
+		}
+		siguiente := binary.LittleEndian.Uint32(gm.Memoria.Datos[dirFisica : dirFisica+4])
+
+		// log opcional de acceso por nivel
+		log.Printf("Acceso tabla nivel %d, índice %d → marco %d", nivel, indices[nivel], siguiente)
+
+		marcoActual = siguiente
+	}
+
+	return marcoActual, nil // marco de datos reales
+}
+
 // DECLARACIÓN DE HANDLERS PARA ENDPOINTS
 func manejarHTTP(gm *GestorMemoria) {
 
@@ -695,6 +736,8 @@ func manejarHTTP(gm *GestorMemoria) {
 	http.HandleFunc("/escribir_memoria_usuario", gm.HandlerEscribirUsuario)
 	http.HandleFunc("/leer_pagina_completa", gm.HandlerLeerPagina)
 	http.HandleFunc("/actualizar_pagina_completa", gm.HandlerActualizarPagina)
+
+	http.HandleFunc("/direccion_fisica", gm.HandlerObtenerMarco)
 
 	http.HandleFunc("/dump", gm.HandlerDump)
 
@@ -924,6 +967,47 @@ func (gm *GestorMemoria) HandlerDump(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Write([]byte("OK"))
+}
+
+func (gm *GestorMemoria) HandlerObtenerMarco(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PID    int    `json:"pid"`
+		Pagina uint32 `json:"pagina"`
+	}
+
+	// Decodificar body
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if err != nil {
+		http.Error(w, "Error al decodificar request", http.StatusBadRequest)
+		return
+	}
+
+	// Buscar proceso
+	proceso, ok := gm.Procesos[req.PID]
+	if !ok {
+		http.Error(w, "Proceso no encontrado", http.StatusNotFound)
+		return
+	}
+
+	// Traducir página a marco
+	marco, err := gm.BuscarEnTablas(proceso.TablaRaiz.Marco, req.Pagina)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Error al buscar marco: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	// Log de acceso a tabla de páginas
+	proceso.AccesosTablaPag++
+	log.Printf("## PID: %d - Acceso a Tabla de Páginas - Página: %d → Marco: %d", req.PID, req.Pagina, marco)
+
+	// Responder
+	resp := struct {
+		Marco uint32 `json:"marco"`
+	}{
+		Marco: marco,
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
 }
 
 // MAIN DEL MÓDULO MEMORIA
