@@ -560,23 +560,23 @@ func realizarDump(pid int) {
 
 func consultarMemoria(pcb *PCB) bool {
 
-	ruta := "../utils/pseudocodigos/" + pcb.Filename
-	data, err := os.ReadFile(ruta)
-	if err != nil {
-		slog.Error("Error leyendo pseudocódigo", "err", err)
-		return false
-	}
+	// ruta := "../utils/pseudocodigos/" + pcb.Filename
+	// data, err := os.ReadFile(ruta)
+	// if err != nil {
+	// 	slog.Error("Error leyendo pseudocódigo", "err", err)
+	// 	return false
+	// }
 
-	instrucciones := strings.Split(strings.TrimSpace(string(data)), "\n")
+	// instrucciones := strings.Split(strings.TrimSpace(string(data)), "\n")
 
 	payload := struct {
-		PID    int      `json:"pid"`
-		Codigo []string `json:"codigo"`
-		Tamano int      `json:"tamano"`
+		PID      int    `json:"pid"`
+		filepath string `json:"nombre_pseudocodigo"`
+		Tamano   int    `json:"tamano"`
 	}{
-		PID:    pcb.PID,
-		Codigo: instrucciones,
-		Tamano: pcb.MemorySize}
+		PID:      pcb.PID,
+		filepath: pcb.Filename,
+		Tamano:   pcb.MemorySize}
 
 	b, err := json.Marshal(payload)
 	if err != nil {
