@@ -20,7 +20,7 @@ import (
 var colaBloqueadosIO map[string]*IoReqFromCpuQueue
 var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
 var CPUsDisponibles []CPUInfo
-var ProcesoXCpu map[int]int
+var ProcesoXCpu = make(map[int]int)
 var mutexCPUs sync.Mutex
 var configKer Config
 var processes []*PCB
@@ -503,6 +503,7 @@ func ejecutarProceso(pid int, pc int) {
 
 	// Buscar una CPU libre
 	cpuLibre := buscarCpuLibre()
+	slog.Info("Chequeando CPU Libre", "cpuLibre", cpuLibre, "ProcesoXCpu[cpuLibre.ID]", ProcesoXCpu[cpuLibre.ID])
 	if cpuLibre != nil {
 		ProcesoXCpu[cpuLibre.ID] = pid
 		CPUsDisponibles[cpuLibre.ID].Ocupada = true
@@ -734,18 +735,22 @@ func verificarDesalojo(pcb *PCB) {
 	var mayorBurst float64 = -1
 
 	for cpuID, procIdx := range ProcesoXCpu {
-		tiempoPasado := float64(time.Now().UnixMilli() - processes[procIdx].InitialBurst)
-		burst := processes[procIdx].BurstEstimate - tiempoPasado
-		if burst > mayorBurst {
-			mayorBurst = burst
-			mejorCPU = cpuID
-			mejorPID = procIdx
+		if procIdx >= 0 && procIdx < len(processes) {
+			tiempoPasado := float64(time.Now().UnixMilli() - processes[procIdx].InitialBurst)
+			burst := processes[procIdx].BurstEstimate - tiempoPasado
+			if burst > mayorBurst {
+				mayorBurst = burst
+				mejorCPU = cpuID
+				mejorPID = procIdx
+			}
+			slog.Debug("Comparando ráfagas para posible desalojo",
+				"PID actual", processes[procIdx].PID,
+				"Estimación restante", burst,
+				"PID nuevo", pcb.PID,
+				"Estimación nueva", pcb.BurstEstimate)
+		} else {
+			slog.Error("procIdx inválido en verificarDesalojo", "procIdx", procIdx)
 		}
-		slog.Debug("Comparando ráfagas para posible desalojo",
-			"PID actual", processes[procIdx].PID,
-			"Estimación restante", burst,
-			"PID nuevo", pcb.PID,
-			"Estimación nueva", pcb.BurstEstimate)
 	}
 
 	if mayorBurst > pcb.BurstEstimate {
@@ -789,9 +794,12 @@ func buscarCPUConPID(pid int) int {
 }
 
 func liberarCPU(cpuid int) {
-	CPUsDisponibles[cpuid].Ocupada = false
-	delete(ProcesoXCpu, cpuid)
-	slog.Info("CPU liberada", "cpu", cpuid)
+	if cpuid >= 0 {
+		CPUsDisponibles[cpuid].Ocupada = false
+		ProcesoXCpu[cpuid] = 0
+		slog.Info("CPU liberada", "cpu", cpuid)
+	}
+	//delete(ProcesoXCpu, cpuid)
 }
 
 func calcularEstimacionRafaga(pcb *PCB, momentoBloq int) {
@@ -897,6 +905,7 @@ func main() {
 
 	dispositivosIO = map[string]*DispositivoIO{}
 	colaBloqueadosIO = make(map[string]*IoReqFromCpuQueue)
+
 
 	// Iniciamos el servidor
 	slog.Info("Iniciando servidor puerto", "Puerto", strconv.Itoa(configKer.Port_kernel))
