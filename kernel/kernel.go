@@ -18,7 +18,7 @@ import (
 // VARIABLES GLOBALES
 // var logger *slog.Logger
 var colaBloqueadosIO map[string]*IoReqFromCpuQueue
-var dispositivosIO map[string]*DispositivoIO // Alli se guardan todos los dispositivos IO
+var dispositivosIO map[string][]*DispositivoIO // Alli se guardan todos los dispositivos IO
 var CPUsDisponibles []CPUInfo
 var ProcesoXCpu map[int]int
 var mutexCPUs sync.Mutex
@@ -389,14 +389,15 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 
 		slog.Info(fmt.Sprintf("## %d - Bloqueado por IO: %s", syscall.PID, nombreDispositivo))
 		//slog.Info("Encolado en cola de bloqueados del dispositvo "+nombreDispositivo, "PID", syscall.PID)
-		slog.Info("Datos del dispositivo ", "dispositivo", dispositivosIO[nombreDispositivo].Name, " estado", dispositivosIO[nombreDispositivo].State)
+		//slog.Info("Datos del dispositivo ", "dispositivo", dispositivosIO[nombreDispositivo].Name, " estado", dispositivosIO[nombreDispositivo].State)
 		liberarCPU(buscarCPUConPID(syscall.PID))
 		if !colaReady.IsEmpty() {
 			siguiente := colaReady.Dequeue()
 			ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 		}
-		if dispositivosIO[nombreDispositivo].State == "DISPONIBLE" {
-			manejarIO(syscall.PID, nombreDispositivo, t)
+		inst := InstanciasDisponibles(nombreDispositivo)
+		if inst != -1 {
+			manejarIO(syscall.PID, nombreDispositivo, t, inst)
 		}
 	case "INIT_PROC":
 		slog.Info("Syscall INIT_PROC recibida")
@@ -699,17 +700,14 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Si todavia no tenemos dispositivo con este nombre
-	if !existeDispositivo(data.Name) {
-		dispositivosIO[data.Name] = &DispositivoIO{
-			Name:  data.Name,
-			Ip:    data.Ip_io,
-			Port:  data.Port_io,
-			State: "DISPONIBLE",
-		}
-		slog.Info("Kernel: Nuevo dispositivo de IO fue conectado exitosamente", "nombre", data.Name, "ip", data.Ip_io, "puerto", data.Port_io)
-	} else {
-		slog.Error("Kernel: Nuevo dispositivo de IO no fue conectado ya que existe uno con el mismo nombre")
-	}
+
+	dispositivosIO[data.Name] = append(dispositivosIO[data.Name], &DispositivoIO{
+		Name:  data.Name,
+		Ip:    data.Ip_io,
+		Port:  data.Port_io,
+		State: "DISPONIBLE",
+	})
+	slog.Info("Kernel: Nuevo dispositivo de IO fue conectado exitosamente", "nombre", data.Name, "ip", data.Ip_io, "puerto", data.Port_io)
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -805,8 +803,9 @@ func calcularEstimacionRafaga(pcb *PCB, momentoBloq int) {
 	)
 }
 
-func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
+func manejarRespuestaDeIo(pid int, nombreIO string, inst int, resp *http.Response) {
 	slog.Info("Entre a la respuesta")
+	dispositivosIO[nombreIO][inst].State = "DISPONIBLE"
 	processes[pid-1].CambiarEstado("READY")
 	colaReady.Enqueue(processes[pid-1])
 	if configKer.Scheduler_algorithm != "FIFO" {
@@ -822,15 +821,32 @@ func manejarRespuestaDeIo(pid int, nombreIO string, resp *http.Response) {
 	}
 	colaBloqueadosIO[nombreIO].Dequeue()
 	if !colaBloqueadosIO[nombreIO].IsEmpty() {
-		manejarIO(colaBloqueadosIO[nombreIO].Peek().PID, nombreIO, colaBloqueadosIO[nombreIO].Peek().time)
+		manejarIO(colaBloqueadosIO[nombreIO].Peek().PID, nombreIO, colaBloqueadosIO[nombreIO].Peek().time, inst)
 	}
 	resp.Body.Close()
 }
 
-func manejarIO(pid int, nombreIO string, tiempo int) {
-	dispositivosIO[nombreIO].State = "OCUPADO"
-	ip := dispositivosIO[nombreIO].Ip
-	puerto := dispositivosIO[nombreIO].Port
+func InstanciasDisponibles(nombre string) int {
+	instancias, ok := dispositivosIO[nombre]
+	if !ok {
+		// No hay ningún dispositivo de ese tipo
+		return -1
+	}
+
+	for i, instancia := range instancias {
+		if instancia.State == "DISPONIBLE" {
+			return i
+		}
+	}
+
+	// Todas las instancias están ocupadas
+	return -1
+}
+
+func manejarIO(pid int, nombreIO string, tiempo int, inst int) {
+	dispositivosIO[nombreIO][inst].State = "OCUPADO"
+	ip := dispositivosIO[nombreIO][inst].Ip
+	puerto := dispositivosIO[nombreIO][inst].Port
 	jsonReq, err := json.Marshal(map[string]interface{}{"time": tiempo, "pid": pid})
 	if err != nil {
 		slog.Error("Error al serializar JSON para IO", "PID", pid, "error", err)
@@ -844,7 +860,7 @@ func manejarIO(pid int, nombreIO string, tiempo int) {
 		return
 	}
 	slog.Info("Despues mandar POST a IO")
-	defer manejarRespuestaDeIo(pid, nombreIO, resp)
+	defer manejarRespuestaDeIo(pid, nombreIO, inst, resp)
 }
 
 // --------------------------------------------------------------------------
@@ -895,7 +911,7 @@ func main() {
 		return
 	}
 
-	dispositivosIO = map[string]*DispositivoIO{}
+	dispositivosIO = map[string][]*DispositivoIO{}
 	colaBloqueadosIO = make(map[string]*IoReqFromCpuQueue)
 
 	// Iniciamos el servidor
