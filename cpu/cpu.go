@@ -121,6 +121,8 @@ func ParseDireccionLogica(dir uint32, tamPagina uint32) DireccionLogica {
 		Offset: dir % tamPagina,
 	}
 }
+
+// devuelve direccion fisica
 func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error) {
 	parsed := ParseDireccionLogica(dirLogica, mmu.TamPagina)
 
@@ -171,6 +173,8 @@ func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
 }
 
 /*ConsultarPaginaEnMemoria*/
+
+// consultamos en la tabla de paginas, en qué marco se enmcuentra la pagina que busco.
 func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error) {
 	url := fmt.Sprintf("http://memoria/pagina", pid, pagina)
 	body := map[string]any{
@@ -201,8 +205,9 @@ func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error)
 	return respuesta.Frame, nil
 }
 
+// devuelve el contenido de la posición de memoria que le pasé(dir fisica)
 func (mmu *MMU) LeerDeMemoria(dirFisica uint32) (byte, error) {
-	url := fmt.Sprintf("http://memoria:8000/leer/%d", dirFisica) // ajustá el puerto si es necesario
+	url := fmt.Sprintf("http://memoria:8000/leer/%d", dirFisica)
 
 	resp, err := http.Get(url)
 	if err != nil {
@@ -227,6 +232,8 @@ func (mmu *MMU) LeerDeMemoria(dirFisica uint32) (byte, error) {
 
 /*---------------------------------*/
 /*FUNCIONES CACHE*/
+
+// devuelve el contenido de la pagina que busco
 func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]byte, error) {
 	// 1. Buscar en caché
 	for i := range cache.Entradas {
@@ -258,15 +265,26 @@ func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]by
 		return nueva.Contenido, nil
 	}
 
-	// 4. Si está llena, usar CLOCK para reemplazar
+	// 4. Si está llena, usar CLOCK para reemplazar una entrada de mi caché
 	if cache.MaxEntradas != 0 {
 
 		switch cache.Reemplazo {
 		case "CLOCK":
 			for {
 				entrada := &cache.Entradas[cache.punteroClock]
-
 				if !entrada.Uso {
+					*entrada = EntradaCache{
+						PID:       pid,
+						Pagina:    pagina,
+						Contenido: contenido,
+						Uso:       true,
+					}
+					return entrada.Contenido, nil
+				} else {
+					entrada.Uso = false
+				}
+
+				/*if !entrada.Uso {
 					if entrada.Modificado {
 						Logger.Info("CACHE: Página modificada, escribiendo en Memoria - PID: %d Página: %d", entrada.PID, entrada.Pagina)
 						dirFisica, err := mmu.Traducir(entrada.PID, entrada.Pagina*uint32(mmu.TamPagina))
@@ -284,9 +302,7 @@ func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]by
 
 					cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
 
-				}
-
-				entrada.Uso = false
+				}*/
 				cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
 			}
 
@@ -363,6 +379,8 @@ func (mmu *MMU) EscribirEnMemoria(dirFisica uint32, contenido []byte) error {
 }
 
 /*Pedir contenido a memoria si no esá en caché*/
+
+// le pido a memoria el contenido de la pagina que quiero
 func (mmu *MMU) PedirContenidoPagina(pid int, pagina uint32) ([]byte, error) {
 	dirLogica := pagina * mmu.TamPagina
 
@@ -724,7 +742,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			},
 		}
 
-		err = hacerSyscall("IO", payload)
+		err = hacerSyscall("IO", payload) //al ser una sysc, le mando un payload a kernel para que el se encargue de este I/O
 		if err != nil {
 			Logger.Error("Fallo en syscall IO: ", "error", err)
 			slog.Error("Fallo en syscall IO: ", "error", err)
@@ -774,7 +792,8 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		pcb.PC++
 
-	case "DUMP_MEMORY":
+	case "DUMP_MEMORY": //memoria crea un archivo .dmp y vuelca una copia del contenido del proceso que estaba en memoria al momento del fallo.
+		//acá mando un post(sysc) a kernel, informando de que se ejecuto DUMP_MEMORY
 		Logger.Info("Ejecuta DUMP_MEMORY", "PID", pcb.PID)
 		timestamp := time.Now().UnixMilli() // tiempo en milisegundos
 		payload := map[string]interface{}{
@@ -794,7 +813,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		pcb.PC++
 
-	case "EXIT":
+	case "EXIT": //se avisa a Kernel de que se ejecuto sysc, aviso eso con postrequest
 		Logger.Info(fmt.Sprintf("PID %d ejecuta EXIT", pcb.PID))
 		slog.Info(fmt.Sprintf("PID %d ejecuta EXIT", pcb.PID))
 
@@ -902,12 +921,15 @@ func main() {
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		slog.Error("Error al enviar handshake de CPU al Kernel", "error", err)
+		Logger.Info("Error al enviar handshake de CPU al Kernel", "error", err)
 		return
 	}
 	defer resp.Body.Close()
 	slog.Info("Handshake de CPU enviado al Kernel", "respuesta", resp.Status)
+	Logger.Info("Handshake de CPU enviado al Kernel", "respuesta", resp.Status)
 
 	slog.Info("Servidor de CPU iniciado", "puerto", puerto)
+	Logger.Info("Servidor de CPU iniciado", "puerto", puerto)
 	addr := fmt.Sprintf(":%d", *puerto)
 	err = http.ListenAndServe(addr, nil)
 	if err != nil {

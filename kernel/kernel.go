@@ -11,8 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"sync"
+	"time"
 )
 
 // VARIABLES GLOBALES
@@ -132,7 +132,7 @@ type IoReqFromCpuQueue struct {
 type CPUInfo struct {
 	ID      int
 	Puerto  int
-	IP	    string
+	IP      string
 	Ocupada bool
 }
 
@@ -341,7 +341,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 	switch syscallName {
 	case "IO":
 		if len(syscall.Params) < 3 {
-			slog.Error("Faltan parametros para IO, se esperan [PC,nombreDispositivo, tiempo]")
+			slog.Error("Faltan parametros para IO, se esperan [PC,nombreDispositivo, tiempo]") //TRANKI LUCHO, YO YA VERIFIQUÉ
 			return
 		}
 		nombreDispositivo := strings.TrimSpace(syscall.Params[1])
@@ -445,9 +445,9 @@ func handleCPU(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nuevaCPU := CPUInfo{
-		ID:     cpuData.ID,
-		IP:     cpuData.IP,
-		Puerto: cpuData.Puerto,
+		ID:      cpuData.ID,
+		IP:      cpuData.IP,
+		Puerto:  cpuData.Puerto,
 		Ocupada: false,
 	}
 

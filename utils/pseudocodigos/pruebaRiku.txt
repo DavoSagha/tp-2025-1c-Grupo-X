@@ -1,0 +1,4 @@
+NO_OP
+WRITE 0 A
+READ 0
+EXIT
