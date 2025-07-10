@@ -33,6 +33,7 @@ var colaReady = NewPCBQueue()
 var colaExec = NewPCBQueue() // Aunque solo tenga uno, por diseño uniforme
 var colaBlocked = NewPCBQueue()
 var colaSuspBlocked = NewPCBQueue()
+var colaSuspReady = NewPCBQueue()
 var colaExit = NewPCBQueue()
 
 // --------------------------------------------------------------------------
@@ -599,6 +600,7 @@ func realizarDump(pid int, rafaga int) {
 	}
 	processes[pid-1].CambiarEstado("BLOCKED")
 	colaBlocked.Enqueue(processes[pid-1])
+	watcherSuspension(processes[pid-1])
 	liberarCPU(buscarCPUConPID(pid))
 	if !colaReady.IsEmpty() {
 		siguiente := colaReady.Dequeue()
@@ -615,9 +617,16 @@ func realizarDump(pid int, rafaga int) {
 	slog.Info("Dump de memoria generado correctamente")
 
 	colaBlocked.Dequeue()
-	processes[pid-1].CambiarEstado("READY")
+
+	if(processes[pid-1].CurrentState == "BLOCKED"){
+		processes[pid-1].CambiarEstado("READY")
+		colaReady.Enqueue(processes[pid-1])
+	} else {
+		processes[pid-1].CambiarEstado("SUSPENDED_READY")	
+		colaSuspReady.Enqueue(processes[pid-1])
+	}
+
 	processes[pid-1].ProgramCounter++
-	colaReady.Enqueue(processes[pid-1])
 	if configKer.Scheduler_algorithm != "FIFO" {
 		slog.Info("Proceso en READY", "PID", processes[pid-1].PID, "BurstEstimate", processes[pid-1].BurstEstimate)
 		ordenarReadyPorRafaga()
@@ -890,6 +899,42 @@ func manejarIO(pid int, nombreIO string, tiempo int) {
 	}
 	slog.Info("Despues mandar POST a IO")
 	defer manejarRespuestaDeIo(pid, nombreIO, resp)
+}
+
+func watcherSuspension(pcb *PCB) {
+	go func() {
+		tiempoInicio := time.UnixMilli(pcb.LastStateChange)
+
+		for {
+			time.Sleep(100 * time.Millisecond)
+
+			if pcb.CurrentState != "BLOCKED" {
+				return
+			}
+
+			if time.Since(tiempoInicio) >= time.Millisecond*time.Duration(configKer.Suspension_time) {
+				// Tiempo excedido: hay que suspender
+				suspenderProceso(pcb) // lo pasa a SuspBlocked
+				return
+			}
+		}
+	}()
+}
+
+func suspenderProceso(pcb *PCB) {
+	/*data := map[string]int{"pid": pcb.PID}
+	jsonData, _ := json.Marshal(data)
+	url := fmt.Sprintf("http://%s:%d/suspender", configKer.Ip_memory, configKer.Port_memory)
+
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		slog.Error("Error al suspender proceso en Memoria", "PID", pcb.PID)
+		return
+	}*/
+
+	pcb.CambiarEstado("SUSPENDED_BLOCKED")
+	colaSuspBlocked.Enqueue(pcb)
+	slog.Info("Proceso suspendido correctamente", "PID", pcb.PID)
 }
 
 // --------------------------------------------------------------------------
