@@ -4,13 +4,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
-	"strconv"
 	"time"
 )
 
@@ -142,19 +141,21 @@ func main() {
 	// Establecemos el nivel de log
 	slog.SetLogLoggerLevel(getLogLevel(config))
 
-	// Recibimos el nombre
-	if len(os.Args[1:]) == 0 {
-		slog.Error("Hay que especificar el nombre", "error", errors.New("El nombre no fue especificado"))
-		return
-	}
-	name := os.Args[1]
-
 	// Hacemos handshake con Kernel
 	kernelURL := fmt.Sprintf("http://%s:%d/handlePeticion", config.Ip_kernel, config.Port_kernel)
 	p := new(RequestToKernel)
-	p.Name = name
+	name := flag.String("name", "", "nombre del dispositivo")
+	puerto := flag.Int("puerto", 0, "Puerto donde escucha esta instancia de IO")
+	flag.Parse()
+
+	if *puerto == 0 || *name == "" {
+		slog.Error("Faltan argumentos obligatorios", "name", *name, "puerto", *puerto)
+		os.Exit(1)
+	}
+
+	p.Name = *name
 	p.Ip_io = config.Ip_io
-	p.Port_io = config.Port_io
+	p.Port_io = *puerto
 	b, err := json.Marshal(p)
 	if err != nil {
 		slog.Error("Error al serializar a JSON desde el tipo de estructura Go nativo", "error", err)
@@ -174,8 +175,9 @@ func main() {
 	http.HandleFunc("/io", handleRequest)
 
 	// Iniciamos el servidor
-	slog.Info("Iniciando servidor de IO con el nombre "+name+"...", "puerto", config.Port_io)
-	err = http.ListenAndServe(":"+strconv.Itoa(config.Port_io), nil)
+	slog.Info("Iniciando servidor de IO con el nombre "+*name+"...", "puerto", *puerto)
+	addr := fmt.Sprintf(":%d", *puerto)
+	err = http.ListenAndServe(addr, nil)
 	if err != nil {
 		slog.Error("Error al iniciar el servidor de IO", "error", err)
 		return
