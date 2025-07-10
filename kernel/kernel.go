@@ -19,8 +19,11 @@ import (
 // var logger *slog.Logger
 var colaBloqueadosIO map[string]*IoReqFromCpuQueue
 var dispositivosIO map[string][]*DispositivoIO // Alli se guardan todos los dispositivos IO
-var CPUsDisponibles []CPUInfo
-var ProcesoXCpu map[int]int
+// var CPUsDisponibles []CPUInfo
+
+var CPUsDisponibles map[int]*CPUInfo
+
+var ProcesoXCpu = make(map[int]int)
 var mutexCPUs sync.Mutex
 var configKer Config
 var processes []*PCB
@@ -418,7 +421,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		}
 
 		crearProcesoYEncolar(syscall.PID, nombreArchivo, tamanio)
-		ejecutarProceso(syscall.PID, processes[syscall.PID-1].ProgramCounter)
+		ejecutarProceso(syscall.PID-1, processes[syscall.PID-1].ProgramCounter)
 
 	case "DUMP_MEMORY":
 		pc, err := strconv.Atoi(syscall.Params[0])
@@ -491,7 +494,9 @@ func handleCPU(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mutexCPUs.Lock()
-	CPUsDisponibles = append(CPUsDisponibles, nuevaCPU)
+	// CPUsDisponibles = append(CPUsDisponibles, nuevaCPU)
+	CPUsDisponibles[nuevaCPU.ID] = &nuevaCPU
+
 	mutexCPUs.Unlock()
 
 	slog.Info("CPU registrada exitosamente", "ID", nuevaCPU.ID, "IP", nuevaCPU.IP, "Puerto", nuevaCPU.Puerto)
@@ -504,6 +509,7 @@ func ejecutarProceso(pid int, pc int) {
 
 	// Buscar una CPU libre
 	cpuLibre := buscarCpuLibre()
+	slog.Info("Chequeando CPU Libre", "cpuLibre", cpuLibre, "ProcesoXCpu[cpuLibre.ID]", ProcesoXCpu[cpuLibre.ID])
 	if cpuLibre != nil {
 		ProcesoXCpu[cpuLibre.ID] = pid
 		CPUsDisponibles[cpuLibre.ID].Ocupada = true
@@ -538,25 +544,47 @@ func ejecutarProceso(pid int, pc int) {
 
 }
 
+// func buscarCpuLibre() *CPUInfo {
+// 	var cpuLibre *CPUInfo
+// 	for i := range CPUsDisponibles {
+// 		if !CPUsDisponibles[i].Ocupada {
+// 			cpuLibre = &CPUsDisponibles[i]
+// 			return cpuLibre
+// 		}
+// 	}
+
+// 	if cpuLibre == nil {
+// 		slog.Warn("No hay CPUs disponibles en este momento")
+// 	}
+// 	return nil
+// }
+
 func buscarCpuLibre() *CPUInfo {
-	var cpuLibre *CPUInfo
-	for i := range CPUsDisponibles {
-		if !CPUsDisponibles[i].Ocupada {
-			cpuLibre = &CPUsDisponibles[i]
-			return cpuLibre
+	for _, cpu := range CPUsDisponibles {
+		if !cpu.Ocupada {
+			return cpu
 		}
 	}
 
-	if cpuLibre == nil {
-		slog.Warn("No hay CPUs disponibles en este momento")
-	}
+	slog.Warn("No hay CPUs disponibles en este momento")
 	return nil
 }
 
-func hayCpuLibre() bool {
-	for i := range CPUsDisponibles {
-		if !CPUsDisponibles[i].Ocupada {
+// func hayCpuLibre() bool {
+// 	for i := range CPUsDisponibles {
+// 		if !CPUsDisponibles[i].Ocupada {
 
+// 			return true
+// 		}
+// 	}
+
+// 	slog.Warn("No hay CPUs disponibles en este momento")
+// 	return false
+// }
+
+func hayCpuLibre() bool {
+	for _, cpu := range CPUsDisponibles {
+		if !cpu.Ocupada {
 			return true
 		}
 	}
@@ -606,23 +634,23 @@ func realizarDump(pid int, rafaga int) {
 
 func consultarMemoria(pcb *PCB) bool {
 
-	ruta := "../utils/pseudocodigos/" + pcb.Filename
-	data, err := os.ReadFile(ruta)
-	if err != nil {
-		slog.Error("Error leyendo pseudocódigo", "err", err)
-		return false
-	}
+	// ruta := "../utils/pseudocodigos/" + pcb.Filename
+	// data, err := os.ReadFile(ruta)
+	// if err != nil {
+	// 	slog.Error("Error leyendo pseudocódigo", "err", err)
+	// 	return false
+	// }
 
-	instrucciones := strings.Split(strings.TrimSpace(string(data)), "\n")
+	// instrucciones := strings.Split(strings.TrimSpace(string(data)), "\n")
 
 	payload := struct {
-		PID    int      `json:"pid"`
-		Codigo []string `json:"codigo"`
-		Tamano int      `json:"tamano"`
+		PID                 int    `json:"pid"`
+		Nombre_pseudocodigo string `json:"nombre_pseudocodigo"`
+		Tamano              int    `json:"tamano"`
 	}{
-		PID:    pcb.PID,
-		Codigo: instrucciones,
-		Tamano: pcb.MemorySize}
+		PID:                 pcb.PID,
+		Nombre_pseudocodigo: pcb.Filename,
+		Tamano:              pcb.MemorySize}
 
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -632,6 +660,7 @@ func consultarMemoria(pcb *PCB) bool {
 
 	body := bytes.NewBuffer(b)
 	slog.Info("## Realizamos handshake con Memoria")
+	slog.Info("Payload", payload)
 	url := fmt.Sprintf("http://%s:%d/cargar_proceso", configKer.Ip_memory, configKer.Port_memory)
 	resp, err := http.Post(url, "application/json", body)
 	slog.Info("Enviando proceso a Memoria:", "PID", pcb.PID)
@@ -732,18 +761,22 @@ func verificarDesalojo(pcb *PCB) {
 	var mayorBurst float64 = -1
 
 	for cpuID, procIdx := range ProcesoXCpu {
-		tiempoPasado := float64(time.Now().UnixMilli() - processes[procIdx].InitialBurst)
-		burst := processes[procIdx].BurstEstimate - tiempoPasado
-		if burst > mayorBurst {
-			mayorBurst = burst
-			mejorCPU = cpuID
-			mejorPID = procIdx
+		if procIdx >= 0 && procIdx < len(processes) {
+			tiempoPasado := float64(time.Now().UnixMilli() - processes[procIdx].InitialBurst)
+			burst := processes[procIdx].BurstEstimate - tiempoPasado
+			if burst > mayorBurst {
+				mayorBurst = burst
+				mejorCPU = cpuID
+				mejorPID = procIdx
+			}
+			slog.Debug("Comparando ráfagas para posible desalojo",
+				"PID actual", processes[procIdx].PID,
+				"Estimación restante", burst,
+				"PID nuevo", pcb.PID,
+				"Estimación nueva", pcb.BurstEstimate)
+		} else {
+			slog.Error("procIdx inválido en verificarDesalojo", "procIdx", procIdx)
 		}
-		slog.Debug("Comparando ráfagas para posible desalojo",
-			"PID actual", processes[procIdx].PID,
-			"Estimación restante", burst,
-			"PID nuevo", pcb.PID,
-			"Estimación nueva", pcb.BurstEstimate)
 	}
 
 	if mayorBurst > pcb.BurstEstimate {
@@ -756,8 +789,12 @@ func verificarDesalojo(pcb *PCB) {
 }
 
 func enviarInterruptACPU(mejorCPU int) error {
-	url := "http://" + CPUsDisponibles[mejorCPU].IP + ":" +
-		fmt.Sprintf("%d", CPUsDisponibles[mejorCPU].Puerto) + "/interrupt"
+	cpu, ok := CPUsDisponibles[mejorCPU]
+	if !ok {
+		return fmt.Errorf("CPU con ID %d no encontrada", mejorCPU)
+	}
+	url := "http://" + cpu.IP + ":" +
+		fmt.Sprintf("%d", cpu.Puerto) + "/interrupt"
 
 	slog.Info("[Kernel] Enviando interrupción a CPU en ", "url", url)
 
@@ -787,9 +824,17 @@ func buscarCPUConPID(pid int) int {
 }
 
 func liberarCPU(cpuid int) {
-	CPUsDisponibles[cpuid].Ocupada = false
-	delete(ProcesoXCpu, cpuid)
-	slog.Info("CPU liberada", "cpu", cpuid)
+	cpu, ok := CPUsDisponibles[cpuid]
+	if !ok {
+		slog.Warn("Intento de liberar CPU inexistente", "cpuid", cpuid)
+		return
+	}
+	if cpuid >= 0 {
+		cpu.Ocupada = false
+		ProcesoXCpu[cpuid] = 0
+		slog.Info("CPU liberada", "cpu", cpuid)
+	}
+	//delete(ProcesoXCpu, cpuid)
 }
 
 func calcularEstimacionRafaga(pcb *PCB, momentoBloq int) {
@@ -910,6 +955,8 @@ func main() {
 		slog.Error("Tamaño inválido:", "tamanio", os.Args[2])
 		return
 	}
+
+	CPUsDisponibles = make(map[int]*CPUInfo)
 
 	dispositivosIO = map[string][]*DispositivoIO{}
 	colaBloqueadosIO = make(map[string]*IoReqFromCpuQueue)
