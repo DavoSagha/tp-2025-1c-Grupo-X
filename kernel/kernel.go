@@ -257,44 +257,82 @@ func (q *PCBQueue) EnqueueFront(pcb *PCB) {
 }
 
 func intentarInicializarSiguiente() {
-	if colaNew.IsEmpty() {
-		slog.Info("No hay procesos esperando en NEW")
-		return
-	}
-
-	sigo := true
-	var siguiente *PCB
-	for !colaNew.IsEmpty() && sigo {
-		if configKer.Ready_ingress_algorithm == "FIFO" {
-			siguiente = colaNew.Dequeue()
-		} else {
-			minIndex := 0
-			siguiente = colaNew.items[0]
-			for i, p := range colaNew.items[1:] {
-				if p.MemorySize < siguiente.MemorySize {
-					siguiente = p
-					minIndex = i
+	if !colaSuspReady.IsEmpty() {
+		sigo := true
+		var siguiente *PCB
+		for !colaSuspReady.IsEmpty() && sigo {
+			if configKer.Ready_ingress_algorithm == "FIFO" {
+				siguiente = colaSuspReady.Dequeue()
+			} else {
+				minIndex := 0
+				siguiente = colaSuspReady.items[0]
+				for i, p := range colaSuspReady.items[1:] {
+					if p.MemorySize < siguiente.MemorySize {
+						siguiente = p
+						minIndex = i
+					}
 				}
+				colaSuspReady.items = append(colaSuspReady.items[:minIndex], colaSuspReady.items[minIndex+1:]...)
 			}
-			colaNew.items = append(colaNew.items[:minIndex], colaNew.items[minIndex+1:]...)
+
+			if consultarMemoria(siguiente) {
+				siguiente.CambiarEstado("READY")
+				colaReady.Enqueue(siguiente)
+				if configKer.Scheduler_algorithm != "FIFO" {
+					slog.Info("Proceso en READY", "PID", siguiente.PID, "BurstEstimate", siguiente.BurstEstimate)
+					ordenarReadyPorRafaga()
+				}
+				if configKer.Scheduler_algorithm == "SRT" {
+					verificarDesalojo(siguiente)
+				}
+				slog.Info("Proceso movido a READY", "PID", siguiente.PID)
+			} else {
+				// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
+				colaSuspReady.EnqueueFront(siguiente)
+				sigo = false
+				slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
+			}
+		}
+	} else {
+		if colaNew.IsEmpty() {
+			slog.Info("No hay procesos esperando en NEW")
+			return
 		}
 
-		if consultarMemoria(siguiente) {
-			siguiente.CambiarEstado("READY")
-			colaReady.Enqueue(siguiente)
-			if configKer.Scheduler_algorithm != "FIFO" {
-				slog.Info("Proceso en READY", "PID", siguiente.PID, "BurstEstimate", siguiente.BurstEstimate)
-				ordenarReadyPorRafaga()
+		sigo := true
+		var siguiente *PCB
+		for !colaNew.IsEmpty() && sigo {
+			if configKer.Ready_ingress_algorithm == "FIFO" {
+				siguiente = colaNew.Dequeue()
+			} else {
+				minIndex := 0
+				siguiente = colaNew.items[0]
+				for i, p := range colaNew.items[1:] {
+					if p.MemorySize < siguiente.MemorySize {
+						siguiente = p
+						minIndex = i
+					}
+				}
+				colaNew.items = append(colaNew.items[:minIndex], colaNew.items[minIndex+1:]...)
 			}
-			if configKer.Scheduler_algorithm == "SRT" {
-				verificarDesalojo(siguiente)
+
+			if consultarMemoria(siguiente) {
+				siguiente.CambiarEstado("READY")
+				colaReady.Enqueue(siguiente)
+				if configKer.Scheduler_algorithm != "FIFO" {
+					slog.Info("Proceso en READY", "PID", siguiente.PID, "BurstEstimate", siguiente.BurstEstimate)
+					ordenarReadyPorRafaga()
+				}
+				if configKer.Scheduler_algorithm == "SRT" {
+					verificarDesalojo(siguiente)
+				}
+				slog.Info("Proceso movido a READY", "PID", siguiente.PID)
+			} else {
+				// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
+				colaNew.EnqueueFront(siguiente)
+				sigo = false
+				slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
 			}
-			slog.Info("Proceso movido a READY", "PID", siguiente.PID)
-		} else {
-			// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
-			colaNew.EnqueueFront(siguiente)
-			sigo = false
-			slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
 		}
 	}
 }
@@ -619,12 +657,13 @@ func realizarDump(pid int, rafaga int) {
 
 	colaBlocked.Dequeue()
 
-	if(processes[pid-1].CurrentState == "BLOCKED"){
+	if processes[pid-1].CurrentState == "BLOCKED" {
 		processes[pid-1].CambiarEstado("READY")
 		colaReady.Enqueue(processes[pid-1])
 	} else {
-		processes[pid-1].CambiarEstado("SUSPENDED_READY")	
+		processes[pid-1].CambiarEstado("SUSPENDED_READY")
 		colaSuspReady.Enqueue(processes[pid-1])
+		intentarInicializarSiguiente()
 	}
 
 	processes[pid-1].ProgramCounter++
@@ -716,9 +755,8 @@ func finalizarProceso(pcb *PCB) {
 	}
 
 	// Ahora sí: pasar otro proceso de NEW a READY
-	if colaSuspBlocked.IsEmpty() {
-		intentarInicializarSiguiente()
-	}
+	intentarInicializarSiguiente()
+
 	if !colaReady.IsEmpty() {
 		siguiente := colaReady.Dequeue()
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
@@ -938,6 +976,7 @@ func watcherSuspension(pcb *PCB) {
 }
 
 func suspenderProceso(pcb *PCB) {
+
 	/*data := map[string]int{"pid": pcb.PID}
 	jsonData, _ := json.Marshal(data)
 	url := fmt.Sprintf("http://%s:%d/suspender", configKer.Ip_memory, configKer.Port_memory)
@@ -947,10 +986,11 @@ func suspenderProceso(pcb *PCB) {
 		slog.Error("Error al suspender proceso en Memoria", "PID", pcb.PID)
 		return
 	}*/
-
 	pcb.CambiarEstado("SUSPENDED_BLOCKED")
 	colaSuspBlocked.Enqueue(pcb)
 	slog.Info("Proceso suspendido correctamente", "PID", pcb.PID)
+	intentarInicializarSiguiente()
+
 }
 
 // --------------------------------------------------------------------------
