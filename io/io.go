@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
@@ -104,7 +106,7 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	slog.Info(fmt.Sprintf("## PID: %d - Inicio de IO - Tiempo: %d", data.PID, data.Time))
 
 	// Iniciamos un usleep
-	time.Sleep(time.Duration(data.Time * 1000000000))
+	time.Sleep(time.Duration(data.Time) * time.Millisecond)
 
 	// Enviamos la respuesta
 	slog.Info(fmt.Sprintf("## PID: %d - Fin de IO", data.PID))
@@ -173,6 +175,16 @@ func main() {
 
 	// Establecemos una funcion para manejar peticiones
 	http.HandleFunc("/io", handleRequest)
+
+	// Manejo de señales SIGINT y SIGTERM
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+
+	go func() {
+		sig := <-sigs
+		slog.Info(fmt.Sprintf("## PID: %d - Fin de IO por señal: %s", os.Getpid(), sig))
+		os.Exit(0)
+	}()
 
 	// Iniciamos el servidor
 	slog.Info("Iniciando servidor de IO con el nombre "+*name+"...", "puerto", *puerto)
