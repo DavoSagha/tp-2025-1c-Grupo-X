@@ -837,13 +837,14 @@ func calcularEstimacionRafaga(pcb *PCB, momentoBloq int) {
 func manejarRespuestaDeIo(pid int, nombreIO string, inst int, resp *http.Response) {
 	slog.Info("Entre a la respuesta")
 	dispositivosIO[nombreIO][inst].State = "DISPONIBLE"
-	if processes[pid-1].CurrentState == "BLOCKED" {
+	pasarAready(processes[pid-1])
+	/*if processes[pid-1].CurrentState == "BLOCKED" {
 		pasarAready(processes[pid-1])
 	} else {
 		processes[pid-1].CambiarEstado("SUSPENDED_READY")
 		colaSuspReady.Enqueue(processes[pid-1])
 		intentarInicializarSiguiente()
-	}
+	}*/
 	if hayCpuLibre() {
 		colaReady.Dequeue()
 		ejecutarProceso(processes[pid-1].PID, processes[pid-1].ProgramCounter)
