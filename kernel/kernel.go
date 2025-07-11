@@ -427,6 +427,11 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		realizarDump(syscall.PID, rafaga)
 
 	case "EXIT":
+		pcb := processes[syscall.PID-1]
+		if pcb.CurrentState == "EXIT" {
+			slog.Debug("EXIT repetido ignorado", "PID", pcb.PID)
+			return
+		}
 		finalizarProceso(processes[syscall.PID-1])
 
 	case "YIELD":
@@ -485,45 +490,51 @@ func handleCPU(w http.ResponseWriter, r *http.Request) {
 }
 
 func ejecutarProceso(pid int, pc int) {
+    mutexCPUs.Lock()
+    defer mutexCPUs.Unlock()
 
-	mutexCPUs.Lock()
-	defer mutexCPUs.Unlock()
+    cpuLibre := buscarCpuLibre()
+    if cpuLibre == nil {
+        slog.Warn("No hay CPU libre en este momento", "PID", pid)
+        return                    
+    }
 
-	// Buscar una CPU libre
-	cpuLibre := buscarCpuLibre()
-	slog.Info("Chequeando CPU Libre", "cpuLibre", cpuLibre, "ProcesoXCpu[cpuLibre.ID]", ProcesoXCpu[cpuLibre.ID])
-	if cpuLibre != nil {
-		ProcesoXCpu[cpuLibre.ID] = pid
-		CPUsDisponibles[cpuLibre.ID].Ocupada = true
-	}
+    prevPID := ProcesoXCpu[cpuLibre.ID] // 0 si nunca estuvo ocupada
+    slog.Debug("Asignando CPU", "CPU", cpuLibre.ID, "PID actual", pid, "PID anterior", prevPID)
 
-	if cpuLibre == nil {
-		return
-	}
+    ProcesoXCpu[cpuLibre.ID]          = pid
+    CPUsDisponibles[cpuLibre.ID].Ocupada = true
 
-	url := fmt.Sprintf("http://%s:%d/dispatch", cpuLibre.IP, cpuLibre.Puerto)
-	payload := map[string]int{"pid": pid, "pc": pc}
-	jsonData, err := json.Marshal(payload)
-	if err != nil {
-		slog.Error("Error al serializar JSON para dispatch", "PID", pid, "error", err)
-		finalizarProceso(processes[pid-1])
-		return
-	}
+    url := fmt.Sprintf("http://%s:%d/dispatch", cpuLibre.IP, cpuLibre.Puerto)
+    payload := map[string]int{"pid": pid, "pc": pc}
 
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		slog.Error("Error al enviar a CPU", "PID", pid, "error", err)
-		finalizarProceso(processes[pid-1])
-		// Marcar CPU como libre si falló
-		cpuLibre.Ocupada = false
-		return
-	}
+    jsonData, err := json.Marshal(payload)
+    if err != nil {
+        slog.Error("Error serializando JSON para dispatch", "PID", pid, "error", err)
+        finalizarProceso(processes[pid-1])
+        CPUsDisponibles[cpuLibre.ID].Ocupada = false
+        return
+    }
 
+<<<<<<< HEAD
 	processes[pid-1].CambiarEstado("EXEC")
 	colaExec.Enqueue(processes[pid-1])
 	processes[pid-1].InitialBurst = time.Now().UnixMilli()
 	slog.Info("Enviado correctamente a CPU, con PC", "PID", pid, "CPU", cpuLibre.ID, "PC", pc)
+=======
+    resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+    if err != nil || resp.StatusCode != http.StatusOK {
+        slog.Error("Error enviando a CPU", "PID", pid, "error", err)
+        finalizarProceso(processes[pid-1])
+        CPUsDisponibles[cpuLibre.ID].Ocupada = false
+        return
+    }
+>>>>>>> 7ca151ccaac922d136aae2a8f4e1a36d56595f6e
 
+    processes[pid-1].CambiarEstado("EXEC")
+    colaExec.Enqueue(processes[pid-1])
+    processes[pid-1].InitialBurst = time.Now().UnixMilli()
+    slog.Info("Enviado correctamente a CPU", "PID", pid, "CPU", cpuLibre.ID)
 }
 
 // func buscarCpuLibre() *CPUInfo {
