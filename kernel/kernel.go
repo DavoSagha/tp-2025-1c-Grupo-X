@@ -517,12 +517,6 @@ func ejecutarProceso(pid int, pc int) {
         return
     }
 
-<<<<<<< HEAD
-	processes[pid-1].CambiarEstado("EXEC")
-	colaExec.Enqueue(processes[pid-1])
-	processes[pid-1].InitialBurst = time.Now().UnixMilli()
-	slog.Info("Enviado correctamente a CPU, con PC", "PID", pid, "CPU", cpuLibre.ID, "PC", pc)
-=======
     resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
     if err != nil || resp.StatusCode != http.StatusOK {
         slog.Error("Error enviando a CPU", "PID", pid, "error", err)
@@ -530,12 +524,11 @@ func ejecutarProceso(pid int, pc int) {
         CPUsDisponibles[cpuLibre.ID].Ocupada = false
         return
     }
->>>>>>> 7ca151ccaac922d136aae2a8f4e1a36d56595f6e
 
     processes[pid-1].CambiarEstado("EXEC")
     colaExec.Enqueue(processes[pid-1])
     processes[pid-1].InitialBurst = time.Now().UnixMilli()
-    slog.Info("Enviado correctamente a CPU", "PID", pid, "CPU", cpuLibre.ID)
+	slog.Info("Enviado correctamente a CPU, con PC", "PID", pid, "CPU", cpuLibre.ID, "PC", pc)
 }
 
 // func buscarCpuLibre() *CPUInfo {
