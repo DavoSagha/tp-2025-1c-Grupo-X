@@ -244,40 +244,54 @@ func (q *PCBQueue) Length() int {
 	return len(q.items)
 }
 
+func (q *PCBQueue) EliminarPorID(pid int) bool {
+	for i, p := range q.items {
+		if p.PID == pid {
+			// Remover de la cola
+			q.items = append(q.items[:i], q.items[i+1:]...)
+			return true
+		}
+	}
+	return false // No se encontró el proceso
+}
+
 func (q *PCBQueue) EnqueueFront(pcb *PCB) {
 	q.items = append([]*PCB{pcb}, q.items...)
 }
 
 func intentarInicializarSiguiente() {
 	if !colaSuspReady.IsEmpty() {
-		inicializarCola(colaSuspReady)
+		inicializarCola(colaSuspReady, true)
 	}
 	if !colaNew.IsEmpty() {
-		inicializarCola(colaNew)
+		inicializarCola(colaNew, false)
 	}
 }
 
-func inicializarCola(cola *PCBQueue) {
+func inicializarCola(cola *PCBQueue, suspendido bool) {
 	sigo := true
 	var siguiente *PCB
 	for !cola.IsEmpty() && sigo {
 		if configKer.Ready_ingress_algorithm == "FIFO" {
 			siguiente = cola.Dequeue()
 		} else {
-			ordenarReadyPorTamanio(cola) /*
-				minIndex := 0
-				siguiente = cola.items[0]
-				for i, p := range cola.items[1:] {
-					if p.MemorySize < siguiente.MemorySize {
-						siguiente = p
-						minIndex = i + 1
-					}
+			ordenarReadyPorTamanio(cola)
+			/*minIndex := 0
+			siguiente = cola.items[0]
+			for i, p := range cola.items[1:] {
+				if p.MemorySize < siguiente.MemorySize {
+					siguiente = p
+					minIndex = i + 1
 				}
-				cola.items = append(cola.items[:minIndex], cola.items[minIndex+1:]...)*/
+			}
+			cola.items = append(cola.items[:minIndex], cola.items[minIndex+1:]...)*/
 			siguiente = cola.Dequeue()
 		}
 
 		if consultarMemoria(siguiente) {
+			if suspendido {
+				desSuspenderProceso(siguiente)
+			}
 			pasarAready(siguiente)
 			slog.Info("Proceso movido a READY", "PID", siguiente.PID)
 		} else {
@@ -430,7 +444,6 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 
 	case "EXIT":
 		pcb := processes[syscall.PID-1]
-		slog.Info("PCB Current State", "State", pcb.CurrentState)
 		if pcb.CurrentState == "EXIT" {
 			slog.Debug("EXIT repetido ignorado", "PID", pcb.PID)
 			return
@@ -519,17 +532,17 @@ func ejecutarProceso(pid int, pc int) {
 		return
 	}
 
-    resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
-    if err != nil || resp.StatusCode != http.StatusOK {
-        slog.Error("Error enviando a CPU", "PID", pid, "error", err)
-        finalizarProceso(processes[pid-1])
-        CPUsDisponibles[cpuLibre.ID].Ocupada = false
-        return
-    }
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		slog.Error("Error enviando a CPU", "PID", pid, "error", err)
+		finalizarProceso(processes[pid-1])
+		CPUsDisponibles[cpuLibre.ID].Ocupada = false
+		return
+	}
 
-    processes[pid-1].CambiarEstado("EXEC")
-    colaExec.Enqueue(processes[pid-1])
-    processes[pid-1].InitialBurst = time.Now().UnixMilli()
+	processes[pid-1].CambiarEstado("EXEC")
+	colaExec.Enqueue(processes[pid-1])
+	processes[pid-1].InitialBurst = time.Now().UnixMilli()
 	slog.Info("Enviado correctamente a CPU, con PC", "PID", pid, "CPU", cpuLibre.ID, "PC", pc)
 }
 
@@ -845,19 +858,20 @@ func calcularEstimacionRafaga(pcb *PCB, momentoBloq int) {
 func manejarRespuestaDeIo(pid int, nombreIO string, inst int, resp *http.Response) {
 	slog.Info("Entre a la respuesta")
 	dispositivosIO[nombreIO][inst].State = "DISPONIBLE"
-	pasarAready(processes[pid-1])
-	/*if processes[pid-1].CurrentState == "BLOCKED" {
+	colaBloqueadosIO[nombreIO].Dequeue()
+	//pasarAready(processes[pid-1])
+	if processes[pid-1].CurrentState == "BLOCKED" {
 		pasarAready(processes[pid-1])
 	} else {
 		processes[pid-1].CambiarEstado("SUSPENDED_READY")
 		colaSuspReady.Enqueue(processes[pid-1])
 		intentarInicializarSiguiente()
-	}*/
+	}
 	if hayCpuLibre() {
 		colaReady.Dequeue()
 		ejecutarProceso(processes[pid-1].PID, processes[pid-1].ProgramCounter)
 	}
-	colaBloqueadosIO[nombreIO].Dequeue()
+
 	if !colaBloqueadosIO[nombreIO].IsEmpty() {
 		manejarIO(colaBloqueadosIO[nombreIO].Peek().PID, nombreIO, colaBloqueadosIO[nombreIO].Peek().time, inst)
 	}
@@ -933,17 +947,32 @@ func watcherSuspension(pcb *PCB) {
 	}()
 }
 
+func desSuspenderProceso(pcb *PCB) {
+
+	url := fmt.Sprintf("http://%s:%d/suspender?pid=%d", configKer.Ip_memory, configKer.Port_memory, pcb.PID)
+
+	resp, err := http.Post(url, "application/json", nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		slog.Error("Error al dessuspender proceso en Memoria", "PID", pcb.PID)
+		return
+	}
+
+	colaSuspReady.EliminarPorID(pcb.PID)
+	slog.Info("Proceso dessuspendido correctamente", "PID", pcb.PID)
+}
+
 func suspenderProceso(pcb *PCB) {
 
 	/*data := map[string]int{"pid": pcb.PID}
 	jsonData, _ := json.Marshal(data)
-	url := fmt.Sprintf("http://%s:%d/suspender", configKer.Ip_memory, configKer.Port_memory)
+	url := fmt.Sprintf("http://%s:%d/suspender", configKer.Ip_memory, configKer.Port_memory)*/
+	url := fmt.Sprintf("http://%s:%d/suspender?pid=%d", configKer.Ip_memory, configKer.Port_memory, pcb.PID)
 
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	resp, err := http.Post(url, "application/json", nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		slog.Error("Error al suspender proceso en Memoria", "PID", pcb.PID)
 		return
-	}*/
+	}
 	pcb.CambiarEstado("SUSPENDED_BLOCKED")
 	colaSuspBlocked.Enqueue(pcb)
 	slog.Info("Proceso suspendido correctamente", "PID", pcb.PID)
