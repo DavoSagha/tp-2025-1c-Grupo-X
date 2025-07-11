@@ -349,7 +349,7 @@ func (gm *GestorMemoria) SuspenderProceso(pid int) (string, error) {
 		return "", fmt.Errorf("no se pudo crear archivo swap: %w", err)
 	}
 	defer file.Close()
-
+	proceso.AccesosSwap++
 	for _, marco := range marcos {
 		inicio := marco * gm.Config.PageSize
 		fin := inicio + gm.Config.PageSize
@@ -419,7 +419,7 @@ func (gm *GestorMemoria) DesSuspenderProceso(pid int) (string, error) {
 	if err := os.Remove(swapFile); err != nil {
 		return "", fmt.Errorf("no se pudo eliminar el archivo swap: %w", err)
 	}
-
+	proceso.AccesosSwap++
 	return "OK", nil
 }
 
@@ -453,7 +453,7 @@ func (gm *GestorMemoria) FinalizarProceso(pid int) (string, error) {
 	if err := os.Remove(swapFile); err != nil && !os.IsNotExist(err) {
 		return "", fmt.Errorf("error al eliminar archivo swap: %w", err)
 	}
-
+	proceso.AccesosSwap++
 	return fmt.Sprintf("OK (%d marcos liberados)", liberados), nil
 }
 
@@ -542,7 +542,7 @@ func (gm *GestorMemoria) LeerUsuario(pid int, dirLogica uint32) (byte, error) {
 
 	time.Sleep(time.Duration(gm.Config.MemoryDelay) * time.Millisecond)
 
-	// proceso.LecturasMemoria++
+	proceso.LecturasMemoria++
 	log.Printf("Lectura - Dir. Física: %d - Tamaño: %d", dirFisica, 1)
 
 	return gm.Memoria.Datos[dirFisica], nil
