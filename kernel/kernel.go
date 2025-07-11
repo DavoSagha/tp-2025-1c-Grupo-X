@@ -264,15 +264,17 @@ func inicializarCola(cola *PCBQueue) {
 		if configKer.Ready_ingress_algorithm == "FIFO" {
 			siguiente = cola.Dequeue()
 		} else {
-			minIndex := 0
-			siguiente = cola.items[0]
-			for i, p := range cola.items[1:] {
-				if p.MemorySize < siguiente.MemorySize {
-					siguiente = p
-					minIndex = i
+			ordenarReadyPorTamanio(cola) /*
+				minIndex := 0
+				siguiente = cola.items[0]
+				for i, p := range cola.items[1:] {
+					if p.MemorySize < siguiente.MemorySize {
+						siguiente = p
+						minIndex = i + 1
+					}
 				}
-			}
-			cola.items = append(cola.items[:minIndex], cola.items[minIndex+1:]...)
+				cola.items = append(cola.items[:minIndex], cola.items[minIndex+1:]...)*/
+			siguiente = cola.Dequeue()
 		}
 
 		if consultarMemoria(siguiente) {
@@ -491,31 +493,31 @@ func handleCPU(w http.ResponseWriter, r *http.Request) {
 }
 
 func ejecutarProceso(pid int, pc int) {
-    mutexCPUs.Lock()
-    defer mutexCPUs.Unlock()
+	mutexCPUs.Lock()
+	defer mutexCPUs.Unlock()
 
-    cpuLibre := buscarCpuLibre()
-    if cpuLibre == nil {
-        slog.Warn("No hay CPU libre en este momento", "PID", pid)
-        return                    
-    }
+	cpuLibre := buscarCpuLibre()
+	if cpuLibre == nil {
+		slog.Warn("No hay CPU libre en este momento", "PID", pid)
+		return
+	}
 
-    prevPID := ProcesoXCpu[cpuLibre.ID] // 0 si nunca estuvo ocupada
-    slog.Debug("Asignando CPU", "CPU", cpuLibre.ID, "PID actual", pid, "PID anterior", prevPID)
+	prevPID := ProcesoXCpu[cpuLibre.ID] // 0 si nunca estuvo ocupada
+	slog.Debug("Asignando CPU", "CPU", cpuLibre.ID, "PID actual", pid, "PID anterior", prevPID)
 
-    ProcesoXCpu[cpuLibre.ID]          = pid
-    CPUsDisponibles[cpuLibre.ID].Ocupada = true
+	ProcesoXCpu[cpuLibre.ID] = pid
+	CPUsDisponibles[cpuLibre.ID].Ocupada = true
 
-    url := fmt.Sprintf("http://%s:%d/dispatch", cpuLibre.IP, cpuLibre.Puerto)
-    payload := map[string]int{"pid": pid, "pc": pc}
+	url := fmt.Sprintf("http://%s:%d/dispatch", cpuLibre.IP, cpuLibre.Puerto)
+	payload := map[string]int{"pid": pid, "pc": pc}
 
-    jsonData, err := json.Marshal(payload)
-    if err != nil {
-        slog.Error("Error serializando JSON para dispatch", "PID", pid, "error", err)
-        finalizarProceso(processes[pid-1])
-        CPUsDisponibles[cpuLibre.ID].Ocupada = false
-        return
-    }
+	jsonData, err := json.Marshal(payload)
+	if err != nil {
+		slog.Error("Error serializando JSON para dispatch", "PID", pid, "error", err)
+		finalizarProceso(processes[pid-1])
+		CPUsDisponibles[cpuLibre.ID].Ocupada = false
+		return
+	}
 
     resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
     if err != nil || resp.StatusCode != http.StatusOK {
@@ -731,6 +733,12 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 func ordenarReadyPorRafaga() {
 	sort.Slice(colaReady.items, func(i, j int) bool {
 		return colaReady.items[i].BurstEstimate < colaReady.items[j].BurstEstimate
+	})
+}
+
+func ordenarReadyPorTamanio(cola *PCBQueue) {
+	sort.Slice(cola.items, func(i, j int) bool {
+		return float64(cola.items[i].MemorySize) < float64(cola.items[j].MemorySize)
 	})
 }
 
