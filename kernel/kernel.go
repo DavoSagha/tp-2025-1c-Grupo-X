@@ -428,6 +428,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 
 	case "EXIT":
 		pcb := processes[syscall.PID-1]
+		slog.Info("PCB Current State", "State", pcb.CurrentState)
 		if pcb.CurrentState == "EXIT" {
 			slog.Debug("EXIT repetido ignorado", "PID", pcb.PID)
 			return
