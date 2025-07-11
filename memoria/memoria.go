@@ -319,7 +319,8 @@ func (gm *GestorMemoria) LeerSiguienteInstruccion(proceso *Proceso, pc int) (str
 			break
 		}
 	}
-
+	proceso.AccesosMemoria++
+	proceso.LecturasMemoria++
 	proceso.PC++ // avanzar el contador lógico
 	proceso.InstSolicitadas++
 
@@ -541,7 +542,7 @@ func (gm *GestorMemoria) LeerUsuario(pid int, dirLogica uint32) (byte, error) {
 	}
 
 	time.Sleep(time.Duration(gm.Config.MemoryDelay) * time.Millisecond)
-
+	proceso.AccesosMemoria++
 	proceso.LecturasMemoria++
 	log.Printf("Lectura - Dir. Física: %d - Tamaño: %d", dirFisica, 1)
 
@@ -570,6 +571,8 @@ func (gm *GestorMemoria) EscribirUsuario(pid int, dirLogica uint32, valor byte) 
 	time.Sleep(time.Duration(gm.Config.MemoryDelay) * time.Millisecond)
 
 	log.Printf("## PID: %d - Escritura - Dir. Física: %d - Tamaño: %d", pid, dirFisica, 1)
+
+	proceso.AccesosMemoria++
 	proceso.EscriturasMemoria++
 
 	gm.Memoria.Datos[dirFisica] = valor
