@@ -517,6 +517,12 @@ func ejecutarProceso(pid int, pc int) {
         return
     }
 
+<<<<<<< HEAD
+	processes[pid-1].CambiarEstado("EXEC")
+	colaExec.Enqueue(processes[pid-1])
+	processes[pid-1].InitialBurst = time.Now().UnixMilli()
+	slog.Info("Enviado correctamente a CPU, con PC", "PID", pid, "CPU", cpuLibre.ID, "PC", pc)
+=======
     resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
     if err != nil || resp.StatusCode != http.StatusOK {
         slog.Error("Error enviando a CPU", "PID", pid, "error", err)
@@ -524,6 +530,7 @@ func ejecutarProceso(pid int, pc int) {
         CPUsDisponibles[cpuLibre.ID].Ocupada = false
         return
     }
+>>>>>>> 7ca151ccaac922d136aae2a8f4e1a36d56595f6e
 
     processes[pid-1].CambiarEstado("EXEC")
     colaExec.Enqueue(processes[pid-1])
@@ -837,7 +844,13 @@ func calcularEstimacionRafaga(pcb *PCB, momentoBloq int) {
 func manejarRespuestaDeIo(pid int, nombreIO string, inst int, resp *http.Response) {
 	slog.Info("Entre a la respuesta")
 	dispositivosIO[nombreIO][inst].State = "DISPONIBLE"
-	pasarAready(processes[pid-1])
+	if processes[pid-1].CurrentState == "BLOCKED" {
+		pasarAready(processes[pid-1])
+	} else {
+		processes[pid-1].CambiarEstado("SUSPENDED_READY")
+		colaSuspReady.Enqueue(processes[pid-1])
+		intentarInicializarSiguiente()
+	}
 	if hayCpuLibre() {
 		colaReady.Dequeue()
 		ejecutarProceso(processes[pid-1].PID, processes[pid-1].ProgramCounter)
