@@ -755,6 +755,7 @@ func manejarHTTP(gm *GestorMemoria) {
 	http.HandleFunc("/actualizar_pagina_completa", gm.HandlerActualizarPagina)
 
 	http.HandleFunc("/obtener_marco", gm.HandlerObtenerMarco)
+	http.HandleFunc("/tam_pagina", gm.HandlerTamPagina)
 
 	http.HandleFunc("/dump_memory", gm.HandlerDump)
 
@@ -1000,6 +1001,19 @@ func (gm *GestorMemoria) HandlerDump(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Write([]byte("OK"))
+}
+
+func (gm *GestorMemoria) HandlerTamPagina(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	respuesta := map[string]uint32{
+		"tam_pagina": uint32(configMem.PageSize),
+	}
+
+	err := json.NewEncoder(w).Encode(respuesta)
+	if err != nil {
+		http.Error(w, "error generando respuesta JSON", http.StatusInternalServerError)
+	}
 }
 
 func (gm *GestorMemoria) HandlerObtenerMarco(w http.ResponseWriter, r *http.Request) {

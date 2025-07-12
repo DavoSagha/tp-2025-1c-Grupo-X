@@ -47,15 +47,15 @@ type DireccionLogica struct {
 	Offset uint32
 }
 type EntradaTLB struct {
-	PID    int    // Proceso que hizo la traducción
-	Pagina uint32 // Página lógica
-	Marco  uint32 // ¡Este es el marco físico!
+	PID       int    // Proceso que hizo la traducción
+	Pagina    uint32 // Página lógica
+	Marco     uint32 // ¡Este es el marco físico!
 	UltimoUso time.Time
 }
 type TLB struct {
 	Entradas    []EntradaTLB
 	MaxEntradas int
-	Reemplazo string //algoritmo reemplazo FIFO o LRU
+	Reemplazo   string //algoritmo reemplazo FIFO o LRU
 }
 
 type MMU struct {
@@ -84,10 +84,14 @@ var proceso = Proceso{
 	PC:  0,
 }
 
+var mmu *MMU
+var configM Config
+var cache *CachePaginas
+
 /*SYSCALL GENERAL*/
 func hacerSyscall(endpoint string, payload any) error {
 	data, _ := json.Marshal(payload)
-	url := "http://127.0.0.1:8002/syscall/" + endpoint //@@
+	url := fmt.Sprintf("http://%s:%d/syscall/%s", configM.IPKernel, configM.PortKernel, endpoint)
 	slog.Info("Enviando syscall", "URL", url)
 	Logger.Info("Enviando syscall", "URL", url)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(data)) //Agregar Valores del Config
@@ -111,7 +115,7 @@ func ParseDireccionLogica(dir uint32, tamPagina uint32) DireccionLogica {
 }
 
 // devuelve direccion fisica
-//funcion padre, hijos (buscar, agregar, consultarPaginaEnMemoria)
+// funcion padre, hijos (buscar, agregar, consultarPaginaEnMemoria)
 func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error) {
 	parsed := ParseDireccionLogica(dirLogica, mmu.TamPagina)
 
@@ -129,10 +133,9 @@ func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error
 	}
 
 	// 3. Guardar en TLB
-	if configM.TLBEntries > 0{
-	mmu.TLB.Agregar(pid, parsed.Pagina, marco)
+	if configM.TLBEntries > 0 {
+		mmu.TLB.Agregar(pid, parsed.Pagina, marco)
 	}
-
 
 	// 4. Calcular dirección física
 	return marco*mmu.TamPagina + parsed.Offset, nil
@@ -143,8 +146,8 @@ func (tlb *TLB) Buscar(pid int, pagina uint32) (uint32, bool) {
 	for _, entrada := range tlb.Entradas {
 		if entrada.PID == pid && entrada.Pagina == pagina {
 			if tlb.Reemplazo == "LRU" {
-        		entrada.UltimoUso = time.Now()
-    		}
+				entrada.UltimoUso = time.Now()
+			}
 			// ¡TLB hit!
 			return entrada.Marco, true
 		}
@@ -155,10 +158,10 @@ func (tlb *TLB) Buscar(pid int, pagina uint32) (uint32, bool) {
 func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
 	//creo la nueva entrada
 	nuevo := EntradaTLB{
-	PID:       pid,
-	Pagina:    pagina,
-	Marco:     marco,
-	UltimoUso: time.Now(),
+		PID:       pid,
+		Pagina:    pagina,
+		Marco:     marco,
+		UltimoUso: time.Now(),
 	}
 	// Si ya existe, actualizar
 	for i, entrada := range tlb.Entradas {
@@ -174,7 +177,7 @@ func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
 	//si tengo espacio en la tlb, la agrego sin problemas
 	if len(tlb.Entradas) < tlb.MaxEntradas {
 		tlb.Entradas = append(tlb.Entradas, nuevo)
-	}else {
+	} else {
 		switch tlb.Reemplazo {
 		case "FIFO":
 			tlb.Entradas = tlb.Entradas[1:]
@@ -188,7 +191,7 @@ func (tlb *TLB) Agregar(pid int, pagina uint32, marco uint32) {
 					indiceVictima = i
 				}
 			}
-			tlb.Entradas = append(tlb.Entradas[:indiceVictima].append(nuevo), tlb.Entradas[indiceVictima+1:])
+			tlb.Entradas = append(tlb.Entradas[:indiceVictima], append([]EntradaTLB{nuevo}, tlb.Entradas[indiceVictima+1:]...)...)
 		}
 	}
 }
@@ -240,8 +243,8 @@ func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error)
 }
 
 // devuelve el contenido de la posición de memoria que le pasé(dir fisica)
-//lo utiliza Read
-//@@
+// lo utiliza Read
+// @@
 func (mmu *MMU) LeerDeMemoria(dirFisica uint32) (byte, error) {
 	url := fmt.Sprintf("http://%s:%d/leer_memoria_usuario?direccion=%d", configM.IPMemory, configM.PortMemory, dirFisica)
 	resp, err := http.Get(url)
@@ -269,15 +272,16 @@ func (mmu *MMU) LeerDeMemoria(dirFisica uint32) (byte, error) {
 /*FUNCIONES CACHE*/
 //funcion que simula delay
 func (cache *CachePaginas) SimularAcceso() {
-    if cache.Delay > 0 {
-        time.Sleep(cache.Delay)
-    }
+	if cache.Delay > 0 {
+		time.Sleep(cache.Delay)
+	}
 }
 
 // devuelve el contenido de la pagina que busco
-//si no está, la agrega, con el pid y pagina que le pasé(su contenido se agrega con mmu.PedirContenidoPagina)
+// si no está, la agrega, con el pid y pagina que le pasé(su contenido se agrega con mmu.PedirContenidoPagina)
 func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]byte, error) {
-	SimularAcceso()
+	var entrada EntradaCache
+	cache.SimularAcceso()
 	// 1. Buscar en caché
 	for i := range cache.Entradas {
 		entrada := &cache.Entradas[i]
@@ -332,48 +336,48 @@ func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]by
 		case "CLOCK-M":
 
 			for {
-			// Primera pasada: Uso = false, Modificado = false
-			for i := 0; i < cache.MaxEntradas; i++ {
-				entrada := &cache.Entradas[cache.punteroClock]
-				if !entrada.Uso && !entrada.Modificado {
-					*entrada = EntradaCache{
-						PID:       pid,
-						Pagina:    pagina,
-						Contenido: contenido,
-						Uso:       true,
+				// Primera pasada: Uso = false, Modificado = false
+				for i := 0; i < cache.MaxEntradas; i++ {
+					entrada := &cache.Entradas[cache.punteroClock]
+					if !entrada.Uso && !entrada.Modificado {
+						*entrada = EntradaCache{
+							PID:       pid,
+							Pagina:    pagina,
+							Contenido: contenido,
+							Uso:       true,
+						}
+						cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
+						Logger.Info("CACHE: Victima encontrada- Entrada modificada - Reemplazo página exitoso - PID: %d Página: %d", entrada.PID, entrada.Pagina)
+						return entrada.Contenido, nil
 					}
 					cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
-					Logger.Info("CACHE: Victima encontrada- Entrada modificada - Reemplazo página exitoso - PID: %d Página: %d", entrada.PID, entrada.Pagina)
-					return entrada.Contenido,nil
 				}
-				cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
-			}
 
-			// Segunda pasada: Uso = false, Modificado = true
-			for i := 0; i < cache.MaxEntradas; i++ {
-				entrada := &cache.Entradas[cache.punteroClock]
-				if !entrada.Uso && entrada.Modificado {
-					Logger.Info("CACHE: Victima encontrada , escribiendo en Memoria - PID: %d Página: %d", entrada.PID, entrada.Pagina)
-					dirFisica, err := mmu.Traducir(entrada.PID, entrada.Pagina*uint32(mmu.TamPagina))
-					if err == nil {
-						//POST
-						mmu.EscribirEnMemoria(dirFisica, entrada.Contenido)
+				// Segunda pasada: Uso = false, Modificado = true
+				for i := 0; i < cache.MaxEntradas; i++ {
+					entrada := &cache.Entradas[cache.punteroClock]
+					if !entrada.Uso && entrada.Modificado {
+						Logger.Info("CACHE: Victima encontrada , escribiendo en Memoria - PID: %d Página: %d", entrada.PID, entrada.Pagina)
+						dirFisica, err := mmu.Traducir(entrada.PID, entrada.Pagina*uint32(mmu.TamPagina))
+						if err == nil {
+							//POST
+							mmu.EscribirEnMemoria(dirFisica, entrada.Contenido)
+						}
+
+						*entrada = EntradaCache{
+							PID:       pid,
+							Pagina:    pagina,
+							Contenido: contenido,
+							Uso:       true,
+						}
+						Logger.Info("CACHE: Entrada modificada - Reemplazo página exitoso - PID: %d Página: %d", entrada.PID, entrada.Pagina)
+						cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
+						return entrada.Contenido, nil
 					}
 
-					*entrada = EntradaCache{
-						PID:       pid,
-						Pagina:    pagina,
-						Contenido: contenido,
-						Uso:       true,
-					}
-					Logger.Info("CACHE: Entrada modificada - Reemplazo página exitoso - PID: %d Página: %d", entrada.PID, entrada.Pagina)
+					entrada.Uso = false
 					cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
-					return entrada.Contenido, nil
 				}
-				
-				entrada.Uso = false
-				cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
-			}
 			}
 
 		}
@@ -381,7 +385,7 @@ func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]by
 	return entrada.Contenido, nil
 }
 
-//Si la cache está llena, mandamos el dato modificado de la entrada a eliminar a memoria. Funcion hijo de obtenerPagina
+// Si la cache está llena, mandamos el dato modificado de la entrada a eliminar a memoria. Funcion hijo de obtenerPagina
 func (mmu *MMU) EscribirEnMemoria(dirFisica uint32, contenido []byte) error {
 	payload := map[string]interface{}{
 		"direccion_fisica": dirFisica,
@@ -393,8 +397,7 @@ func (mmu *MMU) EscribirEnMemoria(dirFisica uint32, contenido []byte) error {
 		return fmt.Errorf("fallo serializando payload: %w", err)
 	}
 
-	url := "http://memoria:puerto/escribir" // PEDIR A SEBAS, Cambiá "puerto" según tu config @@
-
+	url := fmt.Sprintf("http://%s:%d/escribir_memoria_usuario", configM.IPMemory, configM.PortMemory)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		Logger.Info("fallo al hacer POST a Memoria: %w", err)
@@ -414,7 +417,7 @@ func (mmu *MMU) EscribirEnMemoria(dirFisica uint32, contenido []byte) error {
 //Pedir contenido a memoria si no esá en caché
 
 // le pido a memoria el contenido de la pagina que quiero
-//funcion padre (hijo:traducir)
+// funcion padre (hijo:traducir)
 func (mmu *MMU) PedirContenidoPagina(pid int, pagina uint32) ([]byte, error) {
 	dirLogica := pagina * mmu.TamPagina
 
@@ -430,7 +433,6 @@ func (mmu *MMU) PedirContenidoPagina(pid int, pagina uint32) ([]byte, error) {
 		"direccion_fisica": dirFisica,
 		"tamano":           mmu.TamPagina,
 	}
-
 
 	//convertivo el json a array de bytes
 	jsonData, err := json.Marshal(body)
@@ -459,10 +461,8 @@ func (mmu *MMU) PedirContenidoPagina(pid int, pagina uint32) ([]byte, error) {
 	return contenido, nil
 }
 
-
 /*ENDPOINTS*/
 func handleDispatch(w http.ResponseWriter, r *http.Request) {
-
 
 	//con .Decode le asigno a proceso los valores actuales a ejectuar, PID e Instruccion.
 	if err := json.NewDecoder(r.Body).Decode(&proceso); err != nil {
@@ -483,7 +483,7 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 
 }
 
-//preguntar para que sirve YIELD
+// preguntar para que sirve YIELD
 func cicloDeInstruccion() {
 	slog.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
 	Logger.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
@@ -552,13 +552,13 @@ func handleInterrupt(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("CPU: Interrupción marcada para próxima instrucción"))
 }
-/*FIN ENDPOINTS*/
 
+/*FIN ENDPOINTS*/
 
 /*FUNCIONES CICLO DE INSTRUCCIÓN*/
 func fetch(pid int, pc int) (string, error) {
-
-	resp, err := http.Get(fmt.Sprintf("http://localhost:8001/instruccion?pid=%d&indice=%d", pid, pc))//@@ esto se envia a memoria
+	url := fmt.Sprintf("http://%s:%d/instruccion?pid=%d&indice=%d", configM.IPMemory, configM.PortMemory, pid, pc)
+	resp, err := http.Get(url) // esto se envia a memoria
 	if err != nil {
 		slog.Error("error al hacer GET a memoria: ", "error", err)
 		Logger.Error("error al hacer GET a memoria: ", "error", err)
@@ -709,7 +709,6 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		pcb.PC++
 
-	
 	case "READ":
 		if len(inst.Args) < 1 {
 			Logger.Error("READ mal formada")
@@ -917,7 +916,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 		Logger.Error("Instrucción desconocida", "error", errors.New("Instrucción desconocida"))
 		slog.Error("Instrucción desconocida", "error", errors.New("Instrucción desconocida"))
 	}
-	
+
 }
 
 // --------------------------------------------------------------------------
@@ -940,7 +939,7 @@ type Config struct {
 }
 
 func cargarConfig(path string) (Config, error) {
-	var configL Config
+	/*var configL Config
 
 	file, err := os.ReadFile(path)
 
@@ -953,11 +952,22 @@ func cargarConfig(path string) (Config, error) {
 		return configL, err
 	}
 
-	return configL, nil
+	return configL, nil*/
+	var config Config
+	file, err := os.Open(path)
+	if err != nil {
+		return config, err
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+	err = decoder.Decode(&config)
+	return config, err
 }
 
-//Pedir tamaño a memoria
+// Pedir tamaño a memoria
 func ObtenerTamPaginaDesdeMemoria() (uint32, error) {
+	slog.Info("Adento ConfigM", "puerto", configM.PortMemory)
 	url := fmt.Sprintf("http://%s:%d/tam_pagina", configM.IPMemory, configM.PortMemory)
 	resp, err := http.Get(url)
 	if err != nil {
@@ -984,7 +994,6 @@ func ObtenerTamPaginaDesdeMemoria() (uint32, error) {
 	return respuesta.TamPagina, nil
 }
 
-
 // --------------------------------------------------------------------------
 // MAIN
 func main() {
@@ -1006,42 +1015,44 @@ func main() {
 		os.Exit(1)
 	}
 
-
-	//acá pedimos el tamaño de pagina a memoria y lo cargamos
-	tamPagina, err := ObtenerTamPaginaDesdeMemoria()
-		if err != nil {
-		log.Fatalf("No se pudo obtener el tamaño de página desde Memoria: %v", err)
-		}
-
 	//cargamos config
-	var configM Config
-	configM, err := cargarConfig(*configF)
+	conf, err := cargarConfig(*configF)
+	if err != nil {
+		slog.Error("Error loading config", "error", err)
+		return
+	}
+	configM = conf
 	if err != nil {
 		slog.Error("El archivo de configuración no fue cargado correctamente.")
 	}
 
-	//creamos variables mmu,tlb,cache
-	var mmu = &MMU{
-    TLB:       &TLB{
-    Entradas:    make([]EntradaTLB, 0),
-    MaxEntradas: configM.TLBEntries,
-    Reemplazo:   configM.TLBReplacement,
-	},
-    TamPagina: tamPagina,
-	}
-	var cache = CachePaginas{
-	Entradas:     make([]EntradaCache, 0),
-	MaxEntradas:  configM.CacheEntries,
-	Reemplazo:    configM.CacheReplacement,
-	punteroClock: 0,
-	Delay:		  time.Millisecond * time.Duration(configM.CacheDelay)
+	//acá pedimos el tamaño de pagina a memoria y lo cargamos
+	tamPagina, err := ObtenerTamPaginaDesdeMemoria()
+	if err != nil {
+		log.Fatalf("No se pudo obtener el tamaño de página desde Memoria: %v", err)
 	}
 
+	//creamos variables mmu,tlb,cache
+	mmu = &MMU{
+		TLB: &TLB{
+			Entradas:    make([]EntradaTLB, 0),
+			MaxEntradas: configM.TLBEntries,
+			Reemplazo:   configM.TLBReplacement,
+		},
+		TamPagina: tamPagina,
+	}
+	cache = &CachePaginas{
+		Entradas:     make([]EntradaCache, 0),
+		MaxEntradas:  configM.CacheEntries,
+		Reemplazo:    configM.CacheReplacement,
+		punteroClock: 0,
+		Delay:        time.Millisecond * time.Duration(configM.CacheDelay),
+	}
 
 	//cargamos y enviamos handshake
 	cpuData := map[string]interface{}{
 		"Id":     *id,
-		"Ip":     config.IPCPU,
+		"Ip":     configM.IPCPU,
 		"Puerto": *puerto,
 	}
 

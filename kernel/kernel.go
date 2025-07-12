@@ -406,7 +406,9 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		slog.Info(fmt.Sprintf("## %d - Bloqueado por IO: %s", syscall.PID, nombreDispositivo))
 		//slog.Info("Encolado en cola de bloqueados del dispositvo "+nombreDispositivo, "PID", syscall.PID)
 		//slog.Info("Datos del dispositivo ", "dispositivo", dispositivosIO[nombreDispositivo].Name, " estado", dispositivosIO[nombreDispositivo].State)
-		liberarCPU(buscarCPUConPID(syscall.PID))
+		if buscarCPUConPID(syscall.PID) != -1 {
+			liberarCPU(buscarCPUConPID(syscall.PID))
+		}
 		if !colaReady.IsEmpty() {
 			siguiente := colaReady.Dequeue()
 			ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
@@ -611,7 +613,9 @@ func realizarDump(pid int, rafaga int) {
 	processes[pid-1].CambiarEstado("BLOCKED")
 	colaBlocked.Enqueue(processes[pid-1])
 	watcherSuspension(processes[pid-1])
-	liberarCPU(buscarCPUConPID(pid))
+	if buscarCPUConPID(pid) != -1 {
+		liberarCPU(buscarCPUConPID(pid))
+	}
 	if !colaReady.IsEmpty() {
 		siguiente := colaReady.Dequeue()
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
@@ -693,10 +697,11 @@ func finalizarProceso(pcb *PCB) {
 	slog.Info(fmt.Sprintf("## %d - Finaliza el proceso", pcb.PID))
 	// Mandamos a memoria que libere recursos
 	data := map[string]int{"pid": pcb.PID}
-	liberarCPU(buscarCPUConPID(pcb.PID))
+	if buscarCPUConPID(pcb.PID) != -1 {
+		liberarCPU(buscarCPUConPID(pcb.PID))
+	}
 	jsonData, _ := json.Marshal(data)
-
-	url := fmt.Sprintf("http://%s:%d/finalizar", configKer.Ip_memory, configKer.Port_memory)
+	url := fmt.Sprintf("http://%s:%d/finalizar?pid=%d", configKer.Ip_memory, configKer.Port_memory, pcb.PID)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		slog.Error("Error al finalizar proceso en Memoria", "error", err)
@@ -797,7 +802,9 @@ func verificarDesalojo(pcb *PCB) {
 	if mayorBurst > pcb.BurstEstimate {
 		slog.Info("Proceso con menor ráfaga detectado. Desalojar", "PID nuevo", pcb.PID, "PID actual", mejorPID)
 		enviarInterruptACPU(mejorCPU)
-		liberarCPU(mejorCPU)
+		if buscarCPUConPID(mejorCPU) != -1 {
+			liberarCPU(buscarCPUConPID(mejorCPU))
+		}
 		// Aca deberías iniciar el proceso de desalojo
 		// Por ejemplo: mandar /interrupt al CPU que tiene colaComparar
 	}
