@@ -118,6 +118,7 @@ type DispositivoIO struct {
 	State string // "DISPONIBLE" o "OCUPADO"
 	Ip    string
 	Port  int
+	Pid   int
 }
 
 type HandshakeReqFromIo struct {
@@ -266,6 +267,9 @@ func intentarInicializarSiguiente() {
 	if !colaNew.IsEmpty() {
 		inicializarCola(colaNew, false)
 	}
+	if colaNew.IsEmpty() && colaSuspReady.IsEmpty() {
+		slog.Info("No hay procesos para inicializar")
+	}
 }
 
 func inicializarCola(cola *PCBQueue, suspendido bool) {
@@ -397,10 +401,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			calcularEstimacionRafaga(processes[syscall.PID-1], rafaga)
 		}
 		processes[syscall.PID-1].CambiarEstado("BLOCKED")
-		if colaBloqueadosIO[nombreDispositivo] == nil {
-			colaBloqueadosIO[nombreDispositivo] = NewIoqueue()
-		}
-		colaBloqueadosIO[nombreDispositivo].Enqueue(&IoReqFromCpu{PID: syscall.PID, time: t})
+
 		watcherSuspension(processes[syscall.PID-1])
 
 		slog.Info(fmt.Sprintf("## %d - Bloqueado por IO: %s", syscall.PID, nombreDispositivo))
@@ -416,6 +417,8 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		inst := InstanciasDisponibles(nombreDispositivo)
 		if inst != -1 {
 			manejarIO(syscall.PID, nombreDispositivo, t, inst)
+		} else {
+			colaBloqueadosIO[nombreDispositivo].Enqueue(&IoReqFromCpu{PID: syscall.PID, time: t})
 		}
 	case "INIT_PROC":
 		slog.Info("Syscall INIT_PROC recibida")
@@ -430,8 +433,8 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		}
 
 		tamanio, err := strconv.Atoi(syscall.Params[2])
-		if err != nil || tamanio <= 0 {
-			slog.Error("Tamanioo invalido", "tamanio", syscall.Params[2])
+		if err != nil || tamanio < 0 {
+			slog.Error("Tamanio invalido", "tamanio", syscall.Params[2])
 			return
 		}
 
@@ -444,7 +447,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			slog.Error("PC inválido", "valor", syscall.Params[0])
 			return
 		}
-		processes[syscall.PID-1].ProgramCounter = pc //Actualizo ProgramCounter
+		processes[syscall.PID-1].ProgramCounter = pc + 1 //Actualizo ProgramCounter
 		rafaga, err := strconv.Atoi(syscall.Params[1])
 		if err != nil {
 			slog.Error("Ráfaga inválida", "valor", syscall.Params[1])
@@ -511,6 +514,11 @@ func handleCPU(w http.ResponseWriter, r *http.Request) {
 	CPUsDisponibles[nuevaCPU.ID] = &nuevaCPU
 
 	mutexCPUs.Unlock()
+
+	if !colaReady.IsEmpty() {
+		siguiente := colaReady.Dequeue()
+		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
+	}
 
 	slog.Info("CPU registrada exitosamente", "ID", nuevaCPU.ID, "IP", nuevaCPU.IP, "Puerto", nuevaCPU.Puerto)
 }
@@ -709,7 +717,7 @@ func finalizarProceso(pcb *PCB) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode <= 200 || resp.StatusCode >= 300 {
 		pcb.CambiarEstado("EXIT")
 		colaExit.Enqueue(pcb)
 		pcb.LastBurst = float64(time.Now().UnixMilli() - pcb.InitialBurst)
@@ -728,6 +736,7 @@ func finalizarProceso(pcb *PCB) {
 		siguiente := colaReady.Dequeue()
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 	}
+	slog.Info("Terminé de finalizar el proceso", "PID", pcb.PID)
 }
 
 // Manejamos handshake de IO
@@ -749,8 +758,20 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 		Ip:    data.Ip_io,
 		Port:  data.Port_io,
 		State: "DISPONIBLE",
+		Pid:   0,
 	})
 	slog.Info("Kernel: Nuevo dispositivo de IO fue conectado exitosamente", "nombre", data.Name, "ip", data.Ip_io, "puerto", data.Port_io)
+
+	if colaBloqueadosIO[data.Name] == nil {
+		colaBloqueadosIO[data.Name] = NewIoqueue()
+	}
+	if !colaBloqueadosIO[data.Name].IsEmpty() {
+		inst := InstanciasDisponibles(data.Name)
+		if inst != -1 {
+			siguiente := colaBloqueadosIO[data.Name].Dequeue()
+			manejarIO(siguiente.PID, data.Name, siguiente.time, inst)
+		}
+	}
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -871,9 +892,9 @@ func calcularEstimacionRafaga(pcb *PCB, momentoBloq int) {
 }
 
 func manejarRespuestaDeIo(pid int, nombreIO string, inst int, resp *http.Response) {
-	slog.Info("Entre a la respuesta")
 	dispositivosIO[nombreIO][inst].State = "DISPONIBLE"
-	colaBloqueadosIO[nombreIO].Dequeue()
+	dispositivosIO[nombreIO][inst].Pid = 0
+	slog.Info("Fin de IO", "PID", pid)
 	//pasarAready(processes[pid-1])
 	if processes[pid-1].CurrentState == "BLOCKED" {
 		pasarAready(processes[pid-1])
@@ -888,7 +909,8 @@ func manejarRespuestaDeIo(pid int, nombreIO string, inst int, resp *http.Respons
 	}
 
 	if !colaBloqueadosIO[nombreIO].IsEmpty() {
-		manejarIO(colaBloqueadosIO[nombreIO].Peek().PID, nombreIO, colaBloqueadosIO[nombreIO].Peek().time, inst)
+		siguiente := colaBloqueadosIO[nombreIO].Dequeue()
+		manejarIO(siguiente.PID, nombreIO, siguiente.time, inst)
 	}
 	resp.Body.Close()
 }
@@ -924,6 +946,7 @@ func pasarAready(proceso *PCB) {
 
 func manejarIO(pid int, nombreIO string, tiempo int, inst int) {
 	dispositivosIO[nombreIO][inst].State = "OCUPADO"
+	dispositivosIO[nombreIO][inst].Pid = pid
 	ip := dispositivosIO[nombreIO][inst].Ip
 	puerto := dispositivosIO[nombreIO][inst].Port
 	jsonReq, err := json.Marshal(map[string]interface{}{"time": tiempo, "pid": pid})
