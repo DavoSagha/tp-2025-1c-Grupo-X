@@ -266,6 +266,9 @@ func intentarInicializarSiguiente() {
 	if !colaNew.IsEmpty() {
 		inicializarCola(colaNew, false)
 	}
+	if colaNew.IsEmpty() && colaSuspReady.IsEmpty() {
+		slog.Info("No hay procesos para inicializar")
+	}
 }
 
 func inicializarCola(cola *PCBQueue, suspendido bool) {
@@ -444,7 +447,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 			slog.Error("PC inválido", "valor", syscall.Params[0])
 			return
 		}
-		processes[syscall.PID-1].ProgramCounter = pc //Actualizo ProgramCounter
+		processes[syscall.PID-1].ProgramCounter = pc + 1 //Actualizo ProgramCounter
 		rafaga, err := strconv.Atoi(syscall.Params[1])
 		if err != nil {
 			slog.Error("Ráfaga inválida", "valor", syscall.Params[1])
@@ -709,7 +712,7 @@ func finalizarProceso(pcb *PCB) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if resp.StatusCode <= 200 || resp.StatusCode >= 300 {
 		pcb.CambiarEstado("EXIT")
 		colaExit.Enqueue(pcb)
 		pcb.LastBurst = float64(time.Now().UnixMilli() - pcb.InitialBurst)
@@ -728,6 +731,7 @@ func finalizarProceso(pcb *PCB) {
 		siguiente := colaReady.Dequeue()
 		ejecutarProceso(siguiente.PID, siguiente.ProgramCounter)
 	}
+	slog.Info("Terminé de finalizar el proceso", "PID", pcb.PID)
 }
 
 // Manejamos handshake de IO
@@ -871,9 +875,9 @@ func calcularEstimacionRafaga(pcb *PCB, momentoBloq int) {
 }
 
 func manejarRespuestaDeIo(pid int, nombreIO string, inst int, resp *http.Response) {
-	slog.Info("Entre a la respuesta")
 	dispositivosIO[nombreIO][inst].State = "DISPONIBLE"
 	colaBloqueadosIO[nombreIO].Dequeue()
+	slog.Info("Fin de IO", "PID", pid)
 	//pasarAready(processes[pid-1])
 	if processes[pid-1].CurrentState == "BLOCKED" {
 		pasarAready(processes[pid-1])
