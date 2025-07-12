@@ -970,7 +970,7 @@ func main() {
 	configF := flag.String("archivoConfig", "", "Archivo donde lee esta CPU")
 	flag.Parse()
 
-	if *puerto == 0 || *id == 0 || configF = "" {
+	if *puerto == 0 || *id == 0 || *configF == "" {
 		Logger.Info("Faltan argumentos obligatorios", "id", *id, "puerto", *puerto, "archivo congif", *configF)
 		slog.Error("Faltan argumentos obligatorios", "id", *id, "puerto", *puerto)
 		os.Exit(1)
