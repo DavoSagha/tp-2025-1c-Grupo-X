@@ -293,12 +293,10 @@ func (gm *GestorMemoria) InicializarProceso(pid int, script string) (*Proceso, e
 
 func (gm *GestorMemoria) LeerSiguienteInstruccion(proceso *Proceso, pc int) (string, error) {
 	dirLogica := uint32(proceso.PC * gm.Config.PageSize)
-
 	dirFisica, err := TraducirDireccionLogica(dirLogica, proceso.TablaRaiz, gm.Config)
 	if err != nil {
 		return "", fmt.Errorf("fallo en traducción de PC=%d: %w", proceso.PC, err)
 	}
-
 	if err := ValidarAcceso(dirFisica, *gm.Memoria); err != nil {
 		return "", err
 	}
@@ -326,7 +324,7 @@ func (gm *GestorMemoria) LeerSiguienteInstruccion(proceso *Proceso, pc int) (str
 
 	// Log obligatorio
 	log.Printf("## PID: %d - Obtener instrucción: %d - Instrucción: %s", proceso.PID, proceso.PC, instruccion)
-
+	slog.Info(fmt.Sprintf("## PID: %d - Obtener instrucción: %d - Instrucción: %s", proceso.PID, proceso.PC, instruccion))
 	return instruccion, nil
 }
 
@@ -344,9 +342,10 @@ func (gm *GestorMemoria) SuspenderProceso(pid int) (string, error) {
 		return "", fmt.Errorf("el proceso %d no tiene marcos asignados", pid)
 	}
 
-	swapFile := filepath.Join(gm.Config.SwapfilePath, fmt.Sprintf("%d.swap", pid))
-	file, err := os.Create(swapFile)
+	//swapFile := filepath.Join(gm.Config.SwapfilePath, fmt.Sprintf("%d.swap", pid))
+	file, err := os.Create(gm.Config.SwapfilePath)
 	if err != nil {
+		slog.Error("No se pudo crear el archivo swap")
 		return "", fmt.Errorf("no se pudo crear archivo swap: %w", err)
 	}
 	defer file.Close()
@@ -373,6 +372,7 @@ func (gm *GestorMemoria) SuspenderProceso(pid int) (string, error) {
 	// Podríamos eliminar temporalmente la asignación de marcos
 	gm.liberarMarcos(proceso.TablaRaiz)
 
+	slog.Info("Proceso suspendido ", "PID", pid)
 	return "OK", nil
 }
 
@@ -381,8 +381,8 @@ func (gm *GestorMemoria) DesSuspenderProceso(pid int) (string, error) {
 	gm.Mutex.Lock()
 	defer gm.Mutex.Unlock()
 
-	swapFile := filepath.Join(gm.Config.SwapfilePath, fmt.Sprintf("%d.swap", pid))
-	file, err := os.Open(swapFile)
+	//swapFile := filepath.Join(gm.Config.SwapfilePath, fmt.Sprintf("%d.swap", pid))
+	file, err := os.Open(gm.Config.SwapfilePath)
 	if err != nil {
 		return "", fmt.Errorf("no se pudo abrir el archivo de swap: %w", err)
 	}
@@ -414,13 +414,14 @@ func (gm *GestorMemoria) DesSuspenderProceso(pid int) (string, error) {
 	if err := scanner.Err(); err != nil {
 		return "", err
 	}
-
+	proceso.PC = gm.Procesos[pid].PC
 	gm.Procesos[pid] = proceso
 
-	if err := os.Remove(swapFile); err != nil {
+	if err := os.Remove(gm.Config.SwapfilePath); err != nil {
 		return "", fmt.Errorf("no se pudo eliminar el archivo swap: %w", err)
 	}
 	proceso.AccesosSwap++
+	slog.Info("Proceso dessuspendido ", "PID", pid)
 	return "OK", nil
 }
 
@@ -434,6 +435,15 @@ func (gm *GestorMemoria) FinalizarProceso(pid int) (string, error) {
 		return "", fmt.Errorf("proceso %d no existe", pid)
 	}
 
+	slog.Info("Proceso destruido",
+		"PID", pid,
+		"Acc.T.Pag", proceso.AccesosTablaPag,
+		"Inst.Sol.", proceso.InstSolicitadas,
+		"SWAP", proceso.AccesosSwap,
+		"Mem.Prin.", proceso.AccesosMemoria,
+		"Lec.Mem.", proceso.LecturasMemoria,
+		"Esc.Mem.", proceso.EscriturasMemoria,
+	)
 	// Log con métricas
 	log.Printf("## PID: %d - Proceso Destruido - Métricas - Acc.T.Pag: %d; Inst.Sol.: %d; SWAP: %d; Mem.Prin.: %d; Lec.Mem.: %d; Esc.Mem.: %d",
 		pid,

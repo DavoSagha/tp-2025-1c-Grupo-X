@@ -287,18 +287,26 @@ func inicializarCola(cola *PCBQueue, suspendido bool) {
 			cola.items = append(cola.items[:minIndex], cola.items[minIndex+1:]...)*/
 			siguiente = cola.Dequeue()
 		}
-
-		if consultarMemoria(siguiente) {
-			if suspendido {
-				desSuspenderProceso(siguiente)
+		if suspendido {
+			if desSuspenderProceso(siguiente) {
+				pasarAready(siguiente)
+				slog.Info("Proceso movido a READY de suspendedREADY", "PID", siguiente.PID)
+			} else {
+				// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
+				cola.EnqueueFront(siguiente)
+				sigo = false
+				slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
 			}
-			pasarAready(siguiente)
-			slog.Info("Proceso movido a READY", "PID", siguiente.PID)
 		} else {
-			// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
-			cola.EnqueueFront(siguiente)
-			sigo = false
-			slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
+			if consultarMemoria(siguiente) {
+				pasarAready(siguiente)
+				slog.Info("Proceso movido a READY", "PID", siguiente.PID)
+			} else {
+				// Si Memoria aún no tiene lugar, volvemos a ponerlo en NEW, encolamos al frente de la cola
+				cola.EnqueueFront(siguiente)
+				sigo = false
+				slog.Warn("No se pudo inicializar proceso por falta de memoria", "PID", siguiente.PID)
+			}
 		}
 	}
 }
@@ -947,18 +955,19 @@ func watcherSuspension(pcb *PCB) {
 	}()
 }
 
-func desSuspenderProceso(pcb *PCB) {
+func desSuspenderProceso(pcb *PCB) bool {
 
-	url := fmt.Sprintf("http://%s:%d/suspender?pid=%d", configKer.Ip_memory, configKer.Port_memory, pcb.PID)
+	url := fmt.Sprintf("http://%s:%d/dessuspender?pid=%d", configKer.Ip_memory, configKer.Port_memory, pcb.PID)
 
 	resp, err := http.Post(url, "application/json", nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		slog.Error("Error al dessuspender proceso en Memoria", "PID", pcb.PID)
-		return
+		return false
 	}
 
 	colaSuspReady.EliminarPorID(pcb.PID)
 	slog.Info("Proceso dessuspendido correctamente", "PID", pcb.PID)
+	return true
 }
 
 func suspenderProceso(pcb *PCB) {
