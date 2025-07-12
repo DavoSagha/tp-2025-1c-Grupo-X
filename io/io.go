@@ -111,7 +111,6 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	// Enviamos la respuesta
 	slog.Info(fmt.Sprintf("## PID: %d - Fin de IO", data.PID))
 
-	slog.Info("Fin de IO")
 	responseMessage := "Request was realized successfully"
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(responseMessage))
