@@ -359,7 +359,7 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 	switch syscallName {
 	case "IO":
 		if len(syscall.Params) < 3 {
-			slog.Error("Faltan parametros para IO, se esperan [PC,nombreDispositivo, tiempo]")
+			slog.Error("Faltan parametros para IO, se esperan [PC,nombreDispositivo, tiempo]") //TRANKI LUCHO, YO YA VERIFIQUÉ
 			return
 		}
 		nombreDispositivo := strings.TrimSpace(syscall.Params[1])
