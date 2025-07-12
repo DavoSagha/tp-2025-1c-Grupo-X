@@ -62,14 +62,6 @@ type MMU struct {
 	TamPagina uint32
 }
 
-var entrada = EntradaCache{
-	PID:        0,
-	Pagina:     0,
-	Contenido:  []byte("contenido fake"),
-	Modificado: false,
-	Uso:        false,
-}
-
 type EntradaCache struct {
 	PID        int    // De qué proceso es
 	Pagina     uint32 // Página lógica
@@ -83,6 +75,7 @@ type CachePaginas struct {
 	MaxEntradas  int
 	Reemplazo    string // "CLOCK" o "CLOCK-M"
 	punteroClock int    // para implementar el algoritmo CLOCK
+	Delay        time.Duration
 }
 
 var proceso = Proceso{
@@ -117,7 +110,7 @@ func ParseDireccionLogica(dir uint32, tamPagina uint32) DireccionLogica {
 }
 
 // devuelve direccion fisica
-//funcion padre, hijos (buscar, agregar)
+//funcion padre, hijos (buscar, agregar, consultarPaginaEnMemoria)
 func (mmu *MMU) Traducir(pid int, dirLogica uint32) (dirFisica uint32, err error) {
 	parsed := ParseDireccionLogica(dirLogica, mmu.TamPagina)
 
@@ -232,6 +225,8 @@ func (mmu *MMU) ConsultarPaginaEnMemoria(pid int, pagina uint32) (uint32, error)
 }
 
 // devuelve el contenido de la posición de memoria que le pasé(dir fisica)
+//lo utiliza Read
+//@@
 func (mmu *MMU) LeerDeMemoria(dirFisica uint32) (byte, error) {
 	url := fmt.Sprintf("http://memoria:8000/leer/%d", dirFisica)
 
@@ -258,10 +253,17 @@ func (mmu *MMU) LeerDeMemoria(dirFisica uint32) (byte, error) {
 
 /*---------------------------------*/
 /*FUNCIONES CACHE*/
+//funcion que simula delay
+func (cache *CachePaginas) SimularAcceso() {
+    if cache.Delay > 0 {
+        time.Sleep(cache.Delay)
+    }
+}
 
 // devuelve el contenido de la pagina que busco
 //si no está, la agrega, con el pid y pagina que le pasé(su contenido se agrega con mmu.PedirContenidoPagina)
 func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]byte, error) {
+	SimularAcceso()
 	// 1. Buscar en caché
 	for i := range cache.Entradas {
 		entrada := &cache.Entradas[i]
@@ -310,26 +312,6 @@ func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]by
 				} else {
 					entrada.Uso = false
 				}
-
-				/*if !entrada.Uso {
-					if entrada.Modificado {
-						Logger.Info("CACHE: Página modificada, escribiendo en Memoria - PID: %d Página: %d", entrada.PID, entrada.Pagina)
-						dirFisica, err := mmu.Traducir(entrada.PID, entrada.Pagina*uint32(mmu.TamPagina))
-						if err == nil {
-							mmu.EscribirEnMemoria(dirFisica, entrada.Contenido)
-						}
-					}
-
-					*entrada = EntradaCache{
-						PID:       pid,
-						Pagina:    pagina,
-						Contenido: contenido,
-						Uso:       true,
-					}
-
-					cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
-
-				}*/
 				cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
 			}
 
@@ -350,7 +332,7 @@ func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]by
 					Logger.Info("CACHE: Victima encontrada- Entrada modificada - Reemplazo página exitoso - PID: %d Página: %d", entrada.PID, entrada.Pagina)
 					return entrada.Contenido,nil
 				}
-				cache.punteroClock = (cache.punteroClock + 1) & cache.MaxEntradas
+				cache.punteroClock = (cache.punteroClock + 1) % cache.MaxEntradas
 			}
 
 			// Segunda pasada: Uso = false, Modificado = true
@@ -385,7 +367,7 @@ func (cache *CachePaginas) ObtenerPagina(pid int, pagina uint32, mmu *MMU) ([]by
 	return entrada.Contenido, nil
 }
 
-//Si la cache está llena, mandamos el dato modificado de la entrada a eliminar a memoria
+//Si la cache está llena, mandamos el dato modificado de la entrada a eliminar a memoria. Funcion hijo de obtenerPagina
 func (mmu *MMU) EscribirEnMemoria(dirFisica uint32, contenido []byte) error {
 	payload := map[string]interface{}{
 		"direccion_fisica": dirFisica,
@@ -415,9 +397,10 @@ func (mmu *MMU) EscribirEnMemoria(dirFisica uint32, contenido []byte) error {
 	return nil
 }
 
-/*Pedir contenido a memoria si no esá en caché*/
+//Pedir contenido a memoria si no esá en caché
 
 // le pido a memoria el contenido de la pagina que quiero
+//funcion padre (hijo:traducir)
 func (mmu *MMU) PedirContenidoPagina(pid int, pagina uint32) ([]byte, error) {
 	dirLogica := pagina * mmu.TamPagina
 
@@ -485,6 +468,8 @@ func handleDispatch(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte("Proceso recibido OK"))
 
 }
+
+//preguntar para que sirve YIELD
 func cicloDeInstruccion() {
 	slog.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
 	Logger.Info("Entrando al ciclo de instrucción", "PID", proceso.PID, "PC", proceso.PC)
@@ -611,6 +596,8 @@ func decode(instruccion string) (*InstruccionDecodificada, error) {
 		Args: partes[1:],
 	}, nil
 }
+
+//terminado
 func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 	switch inst.Tipo {
@@ -668,7 +655,15 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			return
 		}
 
-		contenido[offset] = dato[0] // Solo primer byte (asumimos string de 1 caracter)
+		// Validación de espacio
+		if int(offset)+len(dato) > len(contenido) {
+			Logger.Error("WRITE: el dato no entra en la página desde el offset indicado")
+			return
+		}
+		// Escritura del string en la página
+		for i := 0; i < len(dato); i++ {
+			contenido[int(offset)+i] = dato[i]
+		}
 
 		// Marcar entrada como modificada
 		for i := range cache.Entradas {
@@ -684,6 +679,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 
 		pcb.PC++
 
+	
 	case "READ":
 		if len(inst.Args) < 1 {
 			Logger.Error("READ mal formada")
@@ -897,7 +893,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 // --------------------------------------------------------------------------
 // CONFIG
 type Config struct {
-	//PortCPU          int    `json:"port_cpu"` (Usualmente el 8000)
+	PortCPU          int    `json:"port_cpu"` //(Usualmente el 8000)
 	IPCPU            string `json:"ip_cpu"`
 	IPMemory         string `json:"ip_memory"`
 	PortMemory       int    `json:"port_memory"`
@@ -910,7 +906,7 @@ type Config struct {
 	CacheDelay       int    `json:"cache_delay"`
 	LogLevel         string `json:"log_level"`
 	CicloCpuMs       int    `json:"ciclo_cpu_ms"`
-	SizePage         int    `json:"page_size"`
+	//SizePage         int    `json:"page_size"`
 }
 
 func cargarConfig(path string) (Config, error) {
@@ -930,6 +926,35 @@ func cargarConfig(path string) (Config, error) {
 	return configL, nil
 }
 
+//Pedir tamaño a memoria
+func ObtenerTamPaginaDesdeMemoria() (uint32, error) {
+	url := fmt.Sprintf("http://%s:%d/tam_pagina", configM.IPMemory, configM.PortMemory)
+	resp, err := http.Get(url)
+	if err != nil {
+		Logger.Info("error de conexión con memoria: %v", err)
+		return 0, fmt.Errorf("error de conexión con memoria: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		Logger.Info("respuesta no válida de memoria: %s", resp.Status)
+		return 0, fmt.Errorf("respuesta no válida de memoria: %s", resp.Status)
+	}
+
+	var respuesta struct {
+		TamPagina uint32 `json:"tam_pagina"`
+	}
+
+	err = json.NewDecoder(resp.Body).Decode(&respuesta)
+	if err != nil {
+		Logger.Info("error parseando JSON: %v", err)
+		return 0, fmt.Errorf("error parseando JSON: %v", err)
+	}
+
+	return respuesta.TamPagina, nil
+}
+
+
 // --------------------------------------------------------------------------
 // MAIN
 func main() {
@@ -942,17 +967,25 @@ func main() {
 	http.HandleFunc("/interrupt", handleInterrupt) //localhost:123.99.900:8080/interrupt
 	id := flag.Int("id", 0, "ID de la CPU")
 	puerto := flag.Int("puerto", 0, "Puerto donde escucha esta CPU")
+	configF := flag.String("archivoConfig", "", "Archivo donde lee esta CPU")
 	flag.Parse()
 
-	if *puerto == 0 || *id == 0 {
+	if *puerto == 0 || *id == 0 || configF = "" {
+		Logger.Info("Faltan argumentos obligatorios", "id", *id, "puerto", *puerto, "archivo congif", *configF)
 		slog.Error("Faltan argumentos obligatorios", "id", *id, "puerto", *puerto)
 		os.Exit(1)
 	}
 
 
+	//acá pedimos el tamaño de pagina a memoria y lo cargamos
+	tamPagina, err := ObtenerTamPaginaDesdeMemoria()
+		if err != nil {
+		log.Fatalf("No se pudo obtener el tamaño de página desde Memoria: %v", err)
+		}
+
 	//cargamos config
 	var configM Config
-	configM, err := cargarConfig("config.json")
+	configM, err := cargarConfig(*configF)
 	if err != nil {
 		slog.Error("El archivo de configuración no fue cargado correctamente.")
 	}
@@ -964,23 +997,26 @@ func main() {
     MaxEntradas: configM.TLBEntries,
     Reemplazo:   configM.TLBReplacement,
 	},
-    TamPagina: configM.tamPagina,
+    TamPagina: tamPagina,
 	}
 	var cache = CachePaginas{
 	Entradas:     make([]EntradaCache, 0),
 	MaxEntradas:  configM.CacheEntries,
 	Reemplazo:    configM.CacheReplacement,
 	punteroClock: 0,
+	Delay:		  time.Millisecond * time.Duration(configM.CacheDelay)
 	}
 
+
+	//cargamos y enviamos handshake
 	cpuData := map[string]interface{}{
 		"id":     *id,
-		"ip":     config.IPCPU,
+		"ip":     configM.IPCPU,
 		"puerto": *puerto,
 	}
 
 	jsonData, _ := json.Marshal(cpuData)
-	url := fmt.Sprintf("http://%s:%d/crearCPU/", config.IPKernel, config.PortKernel)
+	url := fmt.Sprintf("http://%s:%d/crearCPU/", configM.IPKernel, configM.PortKernel)
 
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
