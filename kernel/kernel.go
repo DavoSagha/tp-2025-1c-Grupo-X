@@ -776,6 +776,26 @@ func handleIO(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+func handleFinIO(w http.ResponseWriter, r *http.Request) {
+	slog.Info("Recibimos fin de IO")
+
+	decoder := json.NewDecoder(r.Body)
+	var data HandshakeReqFromIo
+	err := decoder.Decode(&data)
+	if err != nil {
+		slog.Error("Kernel: Error al recibir el handshake de IO", "error", err)
+		panic(err)
+	}
+	inst := buscarInstanciaConPuerto(data.Port_io, data.Name)
+	if inst != -1 {
+		pid := dispositivosIO[data.Name][inst].Pid
+		if pid != 0 {
+			finalizarProceso(processes[pid-1])
+		}
+		dispositivosIO[data.Name] = append(dispositivosIO[data.Name][:inst], dispositivosIO[data.Name][inst+1:]...)
+	}
+}
+
 // Ordenar READY por ráfaga para SJF
 func ordenarReadyPorRafaga() {
 	sort.Slice(colaReady.items, func(i, j int) bool {
@@ -855,6 +875,21 @@ func enviarInterruptACPU(mejorCPU int) error {
 
 	slog.Info("[Kernel] Interrupción enviada correctamente.")
 	return nil
+}
+
+func buscarInstanciaConPuerto(puerto int, nombre string) int {
+	instancias, existe := dispositivosIO[nombre]
+	if !existe {
+		return -1 // El dispositivo no existe
+	}
+
+	for i, instancia := range instancias {
+		if instancia.Port == puerto {
+			return i
+		}
+	}
+
+	return -1 // No se encontró ninguna instancia con ese puerto
 }
 
 func buscarCPUConPID(pid int) int {
@@ -1058,6 +1093,7 @@ func main() {
 
 	// Manejar handshake de IO
 	http.HandleFunc("/handlePeticion", handleIO)
+	http.HandleFunc("/FinIO", handleFinIO)
 
 	//Leemos argumentos iniciales
 	initialFilename := os.Args[1]

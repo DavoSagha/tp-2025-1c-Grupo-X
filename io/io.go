@@ -63,6 +63,8 @@ func LoadConfig(path string) (Config, error) {
 	return config, err
 }
 
+var configIO Config
+
 // --------------------------------------------------------------------------
 // APIs
 type RequestToKernel struct {
@@ -116,6 +118,26 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(responseMessage))
 }
 
+func finalizarInstancia(nombre string, puerto int) {
+	kernelURL := fmt.Sprintf("http://%s:%d/FinIO", configIO.Ip_kernel, configIO.Port_kernel)
+	p := new(RequestToKernel)
+	p.Name = nombre
+	p.Ip_io = configIO.Ip_io
+	p.Port_io = puerto
+	b, err := json.Marshal(p)
+	if err != nil {
+		slog.Error("Error al serializar a JSON desde el tipo de estructura Go nativo", "error", err)
+		return
+	}
+	body := bytes.NewBuffer(b)
+	resp, err := http.Post(kernelURL, "application/json; charset=utf-8", body)
+	if err != nil {
+		slog.Error("Error al hacer POST request a Kernel", "error", err)
+		return
+	}
+	defer resp.Body.Close()
+}
+
 // --------------------------------------------------------------------------
 // MAIN
 func main() {
@@ -138,6 +160,7 @@ func main() {
 		slog.Error("Error loading config", "error", err)
 		return
 	}
+	configIO = config
 
 	// Establecemos el nivel de log
 	slog.SetLogLoggerLevel(getLogLevel(config))
@@ -186,11 +209,18 @@ func main() {
 	}()
 
 	// Iniciamos el servidor
-	slog.Info("Iniciando servidor de IO con el nombre "+*name+"...", "puerto", *puerto)
-	addr := fmt.Sprintf(":%d", *puerto)
-	err = http.ListenAndServe(addr, nil)
-	if err != nil {
-		slog.Error("Error al iniciar el servidor de IO", "error", err)
-		return
-	}
+	go func() {
+
+		addr := fmt.Sprintf(":%d", *puerto)
+		err = http.ListenAndServe(addr, nil)
+		if err != nil {
+			slog.Error("Error al iniciar el servidor de IO", "error", err)
+			return
+		}
+	}()
+	slog.Info("servidor de IO iniciado con el nombre "+*name+"...", "puerto", *puerto)
+	fmt.Scanln()
+
+	finalizarInstancia(*name, *puerto)
+
 }
