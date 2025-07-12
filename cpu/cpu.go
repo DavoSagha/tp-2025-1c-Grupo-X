@@ -893,7 +893,7 @@ func execute(inst *InstruccionDecodificada, pcb *Proceso, mmu *MMU) {
 			return
 		}
 
-		proceso.TERMINADO = true
+		pcb.PC++
 
 	case "EXIT": //se avisa a Kernel de que se ejecuto sysc, aviso eso con postrequest
 		Logger.Info(fmt.Sprintf("PID %d ejecuta EXIT", pcb.PID))
