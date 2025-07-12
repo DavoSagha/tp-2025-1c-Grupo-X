@@ -433,8 +433,8 @@ func handleSyscall(w http.ResponseWriter, r *http.Request) {
 		}
 
 		tamanio, err := strconv.Atoi(syscall.Params[2])
-		if err != nil || tamanio <= 0 {
-			slog.Error("Tamanioo invalido", "tamanio", syscall.Params[2])
+		if err != nil || tamanio < 0 {
+			slog.Error("Tamanio invalido", "tamanio", syscall.Params[2])
 			return
 		}
 
